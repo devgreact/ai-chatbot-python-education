@@ -1,0 +1,15 @@
+# Python 가상환경 (각자 PC에서 새로 만드는 폴더이므로 올리지 않습니다)
+.venv/
+
+# Python이 자동으로 만드는 임시 파일
+__pycache__/
+*.pyc
+
+# 비밀 정보 (API Key, 비밀번호가 들어가는 파일 - 절대 올리면 안 됩니다)
+.env
+.streamlit/secrets.toml
+
+# 편집기, 운영체제 설정 파일
+.vscode/
+.DS_Store
+Thumbs.db
