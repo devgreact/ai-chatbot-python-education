@@ -1,318 +1,58 @@
-## 15. API Key + Claude 첫 호출
+## 16. 메시지 구조 + Token·비용
 
-> 브랜치: `15` / 학습 시간: 3시간
+> 브랜치: `16` / 학습 시간: 2.5시간
 
 ### 목표
 
-- API Key가 무엇인지 알고, **사용 한도를 먼저 정한 뒤** 키를 발급받습니다.
-- 키를 코드가 아니라 `.streamlit/secrets.toml`에 두고 **Git에 올라가지 않는지** 확인합니다.
-- `anthropic` 패키지로 터미널에서 **진짜 Claude에게 질문하고 답을 받습니다.**
-- 응답에서 답변 글, 멈춘 이유, Token 사용량을 꺼내 읽습니다.
-- API 오류를 종류별로 처리하고, 모델 이름과 단가를 공식 문서로 확인합니다.
+- `messages` 리스트가 **대화 한 번의 전체 모습**이라는 것을 이해합니다.
+- Claude가 이전 대화를 **기억하지 못하고**, 그래서 매번 지난 대화를 통째로 보내야 한다는 것을 실험으로 확인합니다.
+- 응답에서 **글(text) 블록만 골라** 답변을 꺼내는 안전한 방법을 익힙니다.
+- `response.usage`의 실제 Token 수로 **진짜 비용**을 계산하고, 글자 수 어림 비용과 비교합니다.
+- 호출 한 번의 **최대 비용**(`max_tokens` 기준)을 미리 계산합니다.
 
 ### 핵심 개념
 
-| 개념                          | 설명                                                                                                    |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------- |
-| API                           | 프로그램이 다른 서버에 요청을 보내고 답을 받는 창구입니다.                                              |
-| 요청 / 응답                   | 우리가 서버로 보내는 메시지 / 서버가 돌려주는 결과 (답변, Token 사용량 등)                              |
-| API Key                       | "이 요청은 내 계정에서 보낸 것"임을 증명하는 비밀 문자열입니다. 비밀번호처럼 다룹니다.                  |
-| 사용 한도                     | 한 달에 쓸 수 있는 최대 금액입니다. 한도에 도달하면 요청이 막힙니다.                                    |
-| `.streamlit/secrets.toml`     | 키 같은 비밀 값을 두는 파일입니다. `.gitignore`에 등록되어 Git에 올라가지 않습니다.                     |
-| TOML                          | `이름 = "값"` 모양의 설정 파일 형식입니다.                                                              |
-| `tomllib`                     | TOML을 읽는 파이썬 기본 모듈입니다. 파일을 `"rb"`(바이너리 읽기)로 열어야 합니다.                       |
-| `anthropic` 패키지            | Claude API를 함수 호출로 쓰게 해 주는 공식 파이썬 패키지(SDK)입니다.                                    |
-| `client.messages.create(...)` | Claude에게 요청을 보내는 함수입니다. `model`, `max_tokens`, `messages`가 필요합니다.                    |
-| `max_tokens`                  | 답변으로 받을 최대 Token 수입니다. 넘으면 답이 잘립니다.                                                |
-| `response.content[0].text`    | 응답에서 답변 글을 꺼내는 방법입니다.                                                                   |
-| `response.usage`              | 이번 호출에 쓰인 입력 Token 수(`input_tokens`)와 출력 Token 수(`output_tokens`)                         |
-| `stop_reason`                 | 답이 멈춘 이유. `end_turn`은 정상 종료, `max_tokens`는 길이 제한으로 잘림                               |
-| `try` / `except` 순서         | 위에서부터 검사해 처음 맞는 것 하나만 실행합니다. 구체적인 오류 종류를 위에, 넓은 종류를 아래에 둡니다. |
+| 개념                         | 설명                                                                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `messages` 구조              | `{"role": "user" 또는 "assistant", "content": "..."}`를 대화 순서대로 담은 리스트입니다. 마지막은 지금 묻는 사용자 질문입니다.                         |
+| 기억하지 못함 (stateless)    | 요청 하나하나가 독립적입니다. 서버는 이전 요청을 저장하지 않습니다. 대화가 이어지는 것처럼 보이는 것은 우리가 지난 대화를 매번 함께 보내기 때문입니다. |
+| 응답 `content`는 블록 리스트 | 블록 종류가 여러 가지입니다. `"thinking"`(생각 요약)과 `"text"`(답변 글)이 섞일 수 있습니다.                                                           |
+| 글 블록만 이어 붙이기        | `for block in response.content:` 안에서 `block.type == "text"`인 것의 `block.text`만 모읍니다. `content[0]`이 답이라고 가정하면 안 됩니다.             |
+| `response.usage`             | 이번 호출의 `input_tokens`(입력 Token), `output_tokens`(출력 Token)입니다.                                                                             |
+| 입력 Token 누적              | 대화가 길어질수록 지난 대화가 매번 다시 입력으로 청구되어 호출마다 입력 Token이 커집니다.                                                              |
+| 생각 Token                   | 생각에 쓰인 Token도 `max_tokens`에 포함되고 출력 Token으로 청구됩니다.                                                                                 |
+| 최대 비용                    | 한 번 호출의 최대 비용 = 입력 비용 + `max_tokens` × 출력 단가                                                                                          |
+| 함수의 여러 값 반환          | `return a, b, c` → 호출한 쪽에서 `x, y, z = 함수()`로 한 번에 받습니다.                                                                                |
+| `except anthropic.APIError`  | API 오류 전체를 묶는 상위 종류입니다.                                                                                                                  |
+| `list.pop()`                 | 괄호 안에 번호를 안 쓰면 마지막 항목을 뺍니다.                                                                                                         |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 15
+git switch -c 16
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 14
+On branch 15
 nothing to commit, working tree clean
-Switched to a new branch '15'
+Switched to a new branch '16'
   01
   ...
-  14
-* 15
+  15
+* 16
   main
 ```
 
-### 실습 2. Console에서 사용 한도 설정과 API Key 발급
+### 실습 2. messages 구조와 user/assistant 번갈아 쓰기
 
-이번 실습은 브라우저에서만 합니다. 코드는 없습니다.
-
-**A. 사용 한도 먼저**
-
-1. `https://platform.claude.com/settings/spend-limits`를 엽니다.
-2. **Monthly spend limit** 옆의 **Adjust limit** 또는 **Set limit**을 눌러 한도를 정합니다. 연습용이므로 작은 금액을 권합니다. 한도는 현재 등급(tier)의 상한을 넘을 수 없습니다.
-3. 설정한 한도에 도달하면 요청이 HTTP 400 `invalid_request_error`로 돌아오고, 메시지는 `You have reached your specified API usage limits.`로 시작합니다.
-
-**B. API Key 발급**
-
-1. `platform.claude.com/settings/keys`에서 **Create key**를 누릅니다.
-2. "Where does your code run?"을 묻는 창이 나오면 **Somewhere else**(API 키 사용)를 고릅니다.
-
-| 선택지                                         | 우리 프로젝트에 맞나요?                                       |
-| ---------------------------------------------- | ------------------------------------------------------------- |
-| Your own machine (`ant` CLI 로그인, 키 불필요) | 아니요. 키를 `secrets.toml`에 넣는 방식이 아닙니다.           |
-| Cloud or Kubernetes                            | 아니요. AWS·Google Cloud 같은 클라우드 연결용입니다.          |
-| CI pipeline                                    | 아니요. 자동 빌드 환경용입니다.                               |
-| **Somewhere else**                             | **예.** Streamlit 앱과 배포(브랜치 24)는 API 키로 인증합니다. |
-
-3. 키 이름(예: `ai-chat-studio-dev`), **Expires**(교육 기간 끝, 나중에 변경 불가), **Linked account**(본인 이름 옆 `(you)`), **Scope**(기본값)를 정합니다.
-4. 전체 키는 **딱 한 번만** 표시됩니다. 복사해서 3단계에서 `secrets.toml`에 붙여넣습니다.
-
-> 키는 채팅, 코드 파일, README, 메모 파일에 **절대** 적지 않습니다.
-
-출처: [Rate limits](https://platform.claude.com/docs/en/api/rate-limits), [Get your Claude API key](https://platform.claude.com/docs/en/get-api-key)
-
-### 실습 3. secrets.toml에 키 저장하고 Git에 안 올라가는지 확인
-
-프로젝트 최상위 폴더에 `.streamlit` 폴더를 만들고 그 안에 `secrets.toml`을 만듭니다. `여기에_발급받은_키`는 실제 키로 바꿉니다. 큰따옴표는 지우지 않습니다.
-
-```toml
-# 이 파일은 Git에 올리지 않습니다 (.gitignore에 등록되어 있음)
-ANTHROPIC_API_KEY = "여기에_발급받은_키"
-```
-
-Git이 이 파일을 무시하는지 확인합니다.
-
-```bash
-git check-ignore -v .streamlit/secrets.toml
-git status
-```
-
-예상 결과(줄 번호는 다를 수 있습니다):
-
-```text
-.gitignore:10:.streamlit/secrets.toml   .streamlit/secrets.toml
-
-On branch 15
-nothing to commit, working tree clean
-```
-
-키를 **출력하지 않고** 점검합니다. 터미널에서 `python`을 입력해 한 줄씩 입력합니다.
+프로젝트 최상위 폴더에 `claude_chat.py`를 만듭니다. 지난 대화(질문과 답변)를 우리가 직접 적어서 보냅니다.
 
 ```python
-import tomllib
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-key = secrets["ANTHROPIC_API_KEY"]
-key.startswith("sk-ant-")
-len(key) > 20
-exit()
-```
-
-예상 결과:
-
-```text
->>> key.startswith("sk-ant-")
-True
->>> len(key) > 20
-True
-```
-
-`startswith("글자")`는 문자열이 그 글자로 시작하면 `True`입니다. `print(key)`를 쓰지 않는 것이 핵심입니다. 키가 화면과 터미널 기록에 남지 않게 하기 위해서입니다.
-
-### 질문과 답변
-
-**Q. 파이썬에서는 어떻게 키 관리를 하나?**
-
-**A.** 파이썬 언어에 정해진 키 관리 기능이 따로 있는 것은 아니고, 널리 쓰는 방식이 있습니다. 공통 원칙은 **키를 코드에 직접 쓰지 않고, 코드 바깥에 두고 실행할 때 읽어 오는 것**입니다.
-
-| 방식                                  | 읽는 법                           | 특징                                                                                                                       |
-| ------------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| 환경 변수                             | `os.environ["ANTHROPIC_API_KEY"]` | 가장 기본적인 방식입니다. 터미널에서 `export ANTHROPIC_API_KEY="..."`로 설정하고, 그 터미널 창에서만 유효합니다.           |
-| 설정 파일 (`.env`, `secrets.toml` 등) | 파일을 읽어서 사용                | `.gitignore`에 넣어 Git에 안 올라가게 합니다. 우리 프로젝트는 `.streamlit/secrets.toml`을 씁니다.                          |
-| 비밀 관리 서비스                      | 서비스가 제공하는 방법            | 실제 운영에서 쓰는 방식입니다. 우리 프로젝트에서는 Streamlit Community Cloud의 Secrets 화면이 이 역할을 합니다(브랜치 24). |
-| 코드에 직접 쓰기                      | `key = "sk-ant-..."`              | **절대 금지**입니다. Git으로 GitHub에 올라가면 유출됩니다.                                                                 |
-
-```python
-import os
-
-key = os.environ["ANTHROPIC_API_KEY"]   # 없으면 KeyError
-key = os.getenv("ANTHROPIC_API_KEY")    # 없으면 None
-```
-
-Anthropic SDK는 `ANTHROPIC_API_KEY` 환경 변수를 자동으로 읽습니다. 우리가 `secrets.toml`을 쓰는 이유는 ① Streamlit과 한 세트(로컬은 파일, 배포는 Secrets 화면, 코드는 `st.secrets[...]`), ② 터미널을 껐다 켜도 남고, ③ `.gitignore` 보호가 이미 되어 있기 때문입니다. 다만 공식 문서는 키를 일반 텍스트 파일이 아니라 비밀 관리 서비스에 두라고도 권합니다. 지금의 `secrets.toml`은 내 컴퓨터에서만 쓰는 학습·개발용 타협이고, 실제 운영에서는 비밀 관리 서비스가 더 안전합니다.
-
-출처: [Get your Claude API key](https://platform.claude.com/docs/en/get-api-key)
-
-**Q. yaml이 뭐지?**
-
-**A.** YAML(야믈)은 설정 값을 사람이 읽기 쉽게 적는 파일 형식입니다. JSON, TOML과 같은 종류이고 확장자는 `.yaml` 또는 `.yml`입니다. 같은 내용을 세 형식으로 적으면 이렇게 다릅니다.
-
-```json
-{ "name": "홍길동", "tags": ["a", "b"] }
-```
-
-```toml
-name = "홍길동"
-tags = ["a", "b"]
-```
-
-```yaml
-name: 홍길동
-tags:
-  - a
-  - b
-```
-
-| 형식 | 모양                             | 우리 프로젝트에서                |
-| ---- | -------------------------------- | -------------------------------- |
-| JSON | 중괄호 `{}`와 따옴표             | `chat_history.json` (브랜치 11)  |
-| TOML | `이름 = "값"`                    | `.streamlit/secrets.toml` (지금) |
-| YAML | `이름: 값`, 들여쓰기로 구조 표현 | 지금은 쓰지 않음                 |
-
-YAML은 들여쓰기(공백, 탭 아님)로 구조를 나타내고, 리스트는 `- 항목`으로 적습니다. GitHub Actions, Docker Compose, 쿠버네티스 같은 도구의 설정 파일에 많이 쓰입니다. 이 과정에서 따로 배우지 않습니다.
-
-**Q. toml이 뭐지?**
-
-**A.** TOML(토믈)은 설정 값을 `이름 = 값` 모양으로 적는 파일 형식입니다. "Tom's Obvious, Minimal Language"의 줄임말이고 확장자는 `.toml`입니다. 최소한의 규칙만 두어 사람이 읽고 쓰기 쉽습니다.
-
-```toml
-# 이 줄은 주석입니다 (# 로 시작)
-
-name = "홍길동"          # 글자는 큰따옴표
-age = 30                 # 숫자는 따옴표 없이
-is_admin = false         # 참/거짓은 true, false (소문자)
-tags = ["a", "b"]        # 리스트는 대괄호
-
-[database]               # 대괄호 제목으로 묶음(섹션)을 만듭니다
-host = "localhost"
-port = 5432
-```
-
-| 규칙            | 설명                                                                    |
-| --------------- | ----------------------------------------------------------------------- |
-| `이름 = 값`     | 등호 양옆 공백은 있어도 되고 없어도 됩니다.                             |
-| 글자는 큰따옴표 | 따옴표를 빼면 오류(`TOMLDecodeError`)입니다.                            |
-| 주석은 `#`      | 파이썬 주석과 같습니다.                                                 |
-| `[제목]`        | 값들을 묶음으로 나눕니다. 파이썬에서는 딕셔너리 안의 딕셔너리가 됩니다. |
-
-`tomllib`이 TOML을 딕셔너리로 바꿔 주므로 `secrets["ANTHROPIC_API_KEY"]`처럼 딕셔너리 읽기로 꺼냅니다. `tomllib`은 파이썬 3.11부터 기본으로 들어 있습니다.
-
-### 실습 4. anthropic 패키지 설치와 requirements.txt
-
-가상환경이 켜져 있는지(`(.venv)`) 확인한 뒤 설치합니다.
-
-```bash
-pip install anthropic
-pip show anthropic
-python -c "import anthropic; print(anthropic.__version__)"
-```
-
-예상 결과(버전 숫자는 설치 시점에 따라 다를 수 있습니다):
-
-```text
-Name: anthropic
-Version: 2.15.0
-Summary: The official Python library for the anthropic API
-...
-2.15.0
-```
-
-`requirements.txt`의 `streamlit` 아래에 한 줄을 추가합니다.
-
-```text
-streamlit
-anthropic
-```
-
-`python -c "코드"`는 파일을 만들지 않고 한 줄짜리 코드를 바로 실행합니다. `requirements.txt`에 적으면 다른 컴퓨터나 배포 서버에서 같은 패키지를 한 번에 설치할 수 있습니다. 버전 고정은 브랜치 24에서 `pip freeze`로 합니다.
-
-### 실습 5. 터미널에서 Claude 첫 호출
-
-프로젝트 최상위 폴더에 `claude_hello.py`를 만듭니다.
-
-```python
-# Claude 첫 호출 (터미널 실습)
-
-import tomllib
-import anthropic
-
-# 1. secrets.toml에서 키 읽기 (키는 화면에 출력하지 않습니다)
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-# 2. 클라이언트 만들기
-client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
-
-# 3. 요청 보내기
-response = client.messages.create(
-    model="claude-haiku-5-5",
-    max_tokens=200,
-    messages=[
-        {"role": "user", "content": "안녕! 한 문장으로 자기소개를 해 줘."},
-    ],
-)
-
-# 4. 답변 글 꺼내서 출력하기
-print(response.content[0].text)
-```
-
-실행(프로젝트 최상위 폴더에서):
-
-```bash
-python claude_hello.py
-```
-
-예상 결과(답변은 Claude가 매번 새로 만들어서 실행할 때마다 다릅니다):
-
-```text
-안녕하세요! 저는 Claude이고, 궁금한 것을 도와드리는 AI 어시스턴트예요.
-```
-
-- `model`: 어떤 Claude 모델에게 물을지. 이번에는 `"claude-haiku-5-5"`를 씁니다.
-- `max_tokens`: 답변의 최대 Token 수입니다. 이 길이에 도달하면 답이 중간에서 끊깁니다.
-- `messages`: 브랜치 07에서 만든 `{"role": "user", "content": "..."}` 리스트와 같은 모양입니다. 앞으로 웹 챗봇의 `st.session_state["messages"]`를 이 자리에 그대로 넘깁니다.
-- `response.content[0].text`: 응답의 `content`는 리스트이고, 첫 칸 `[0]`의 `.text`가 답변 글입니다.
-- 키 파일 경로가 현재 위치 기준이라서 프로젝트 최상위 폴더에서 실행해야 합니다.
-- 여러 줄로 나눈 함수 호출은 괄호 안에서 줄을 바꿔도 되고, 마지막 값 뒤의 `,`도 허용됩니다.
-
-### 질문과 답변
-
-**Q. `"rb"`는 뭔가?**
-
-**A.** `open(파일, "rb")`의 `"rb"`는 파일을 여는 방식(모드)입니다. `r`은 **r**ead(읽기), `b`는 **b**inary(바이너리, 글자로 바꾸지 않은 원본 바이트)입니다.
-
-| 모드                   | 읽으면                                              | 예                            |
-| ---------------------- | --------------------------------------------------- | ----------------------------- |
-| `"r"` (글자 모드)      | 파이썬이 `encoding="utf-8"`로 글자로 바꿔서 줍니다. | `"안녕"`                      |
-| `"rb"` (바이너리 모드) | 바꾸지 않고 바이트 그대로 줍니다.                   | `b'\xec\x95\x88\xeb\x85\x95'` |
-
-```python
-"안녕".encode("utf-8")
-len("안녕".encode("utf-8"))
-```
-
-```text
-b'\xec\x95\x88\xeb\x85\x95'
-6
-```
-
-한글 한 글자가 3바이트라서 두 글자가 6바이트입니다. `b'...'`는 글자가 아니라 바이트라는 표시입니다. `tomllib`은 파일을 직접 UTF-8로 해석하도록 설계되어 있어서 원본 바이트를 받아야 합니다. `"r"`로 열면 `TypeError: File must be opened in binary mode`가 납니다. 인코딩 지정(`encoding=...`)은 바이너리 모드에서는 쓰지 않습니다. 글자 파일(`memo.txt`, `chat_history.json`)은 `"r"`, `"w"`, `"a"` + `encoding="utf-8"`, TOML 파일과 이미지·PDF처럼 글자가 아닌 파일은 `"rb"`, `"wb"`를 씁니다.
-
-### 실습 6. 응답 구조 읽기
-
-`claude_hello.py`를 아래 코드로 바꿉니다.
-
-```python
-# Claude 응답 구조 살펴보기 (터미널 실습)
+# Claude에게 대화 기록과 함께 질문하기 (터미널 실습)
 
 import tomllib
 import anthropic
@@ -322,57 +62,132 @@ with open(".streamlit/secrets.toml", "rb") as file:
 
 client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
 
+messages = [
+    {"role": "user", "content": "내 이름은 지민이야."},
+    {"role": "assistant", "content": "안녕하세요, 지민 님! 반가워요."},
+    {"role": "user", "content": "내 이름이 뭐라고 했지? 이름만 말해 줘."},
+]
+
 response = client.messages.create(
     model="claude-haiku-5-5",
-    max_tokens=200,
-    messages=[
-        {"role": "user", "content": "Token이 뭔지 두 문장으로 설명해 줘."},
-    ],
+    max_tokens=100,
+    messages=messages,
 )
 
+print("보낸 메시지 개수:", len(messages))
 print("답변:", response.content[0].text)
-print("모델:", response.model)
-print("멈춘 이유:", response.stop_reason)
 print("입력 Token:", response.usage.input_tokens)
 print("출력 Token:", response.usage.output_tokens)
 ```
 
-`max_tokens=200` 실행 결과(답변 내용과 Token 수는 실행할 때마다 다릅니다):
+실행:
 
-```text
-답변: Token은 AI 언어 모델이 텍스트를 처리할 때 사용하는 최소 단위로, 단어, 형태소, 글자 조각 등이 될 수 있습니다. 모델은 입력 문장을 이러한 토큰들로 나눈 뒤 숫자로 바꿔서 계산하고, 그 결과를 다시 토큰 단위로 생성해 텍스트를 만듭니다.
-모델: claude-haiku-5-5
-멈춘 이유: end_turn
-입력 Token: 31
-출력 Token: 148
+```bash
+python claude_chat.py
 ```
 
-답을 일부러 자르는 실험: `max_tokens=20`으로 바꿔 실행합니다.
+예상 결과(답변과 Token 숫자는 실행할 때마다 다릅니다):
 
 ```text
-답변: Token은 AI 언어 모델이 텍스트를
-모델: claude-haiku-5-5
-멈춘 이유: max_tokens
-입력 Token: 31
-출력 Token: 20
+보낸 메시지 개수: 3
+답변: 지민이라고 하셨어요.
+입력 Token: (숫자)
+출력 Token: (숫자)
 ```
 
-| 꺼내는 법                      | 뜻                                                       |
-| ------------------------------ | -------------------------------------------------------- |
-| `response.content[0].text`     | 답변 글                                                  |
-| `response.model`               | 실제로 답한 모델 이름                                    |
-| `response.stop_reason`         | `end_turn`(정상 종료) / `max_tokens`(길이 제한으로 잘림) |
-| `response.usage.input_tokens`  | 입력 Token 수                                            |
-| `response.usage.output_tokens` | 출력 Token 수                                            |
+Claude가 이름을 안 이유는 `messages` 안에 지난 대화를 함께 보냈기 때문입니다. 2번째 줄의 `assistant` 답변은 우리가 직접 적은 것이어도 됩니다. 이 모양은 브랜치 07부터 쓰던 `messages`와 같아서, 앞으로 `st.session_state["messages"]`를 그대로 보낼 수 있습니다. 다만 이 코드의 `response.content[0].text`는 다음 실습에서 보듯 안전하지 않은 방식입니다. 오류가 나면 실습 3의 방식으로 바꿉니다.
 
-- 두 문장 답변이 한글 글자로는 130자 안팎인데 출력 Token은 148개입니다. **Token 수와 글자 수는 다릅니다.**
-- `max_tokens`가 작으면 비용은 줄지만 답이 문장 중간에서 잘릴 수 있습니다.
-- 비용은 입력 Token과 출력 Token의 양으로 계산됩니다. 이 두 숫자가 진짜 비용 계산의 재료입니다.
-- 실험 후에는 `max_tokens=200`으로 되돌립니다.
+### 실습 3. Claude는 이전 대화를 기억하지 못한다
 
-### 실습 7. 오류 처리 (최종 코드)
+`claude_chat.py`를 아래 코드로 바꿉니다. 같은 호출 코드를 반복하지 않도록 `ask` 함수를 만들었습니다.
 
-아래가 이 브랜치의 **최종 `claude_hello.py` 전체 코드**입니다.
+처음에는 `ask`의 마지막 줄을 `return response.content[0].text`로 썼다가 아래 오류가 났습니다.
+
+```text
+[2] 기록 없이 두 번째 호출
+Traceback (most recent call last):
+  ...
+  File "...claude_chat.py", line 18, in ask
+    return response.content[0].text
+AttributeError: 'ThinkingBlock' object has no attribute 'text'
+```
+
+**원인:** 응답의 `content`는 여러 블록의 리스트이고, Claude가 답을 쓰기 전에 생각 요약 블록(`ThinkingBlock`)을 첫 번째 칸에 보낼 수 있습니다. 생각 블록에는 `.text`가 없습니다. 15번 브랜치에서는 우연히 첫 칸이 답변이어서 드러나지 않았습니다. 공식 문서도 `content[0]`이 답이라고 가정하지 말고 `text` 블록만 골라 읽으라고 안내합니다. 생각에 쓰인 Token도 `max_tokens`에 포함되므로 `max_tokens`도 `1000`으로 키웁니다.
+
+**수정한 코드:**
+
+```python
+# Claude는 이전 대화를 기억하지 못한다 (터미널 실험)
+
+import tomllib
+import anthropic
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+
+def ask(messages):
+    response = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=1000,
+        messages=messages,
+    )
+
+    # content에는 생각 블록 등이 섞일 수 있으므로 글(text) 블록만 이어 붙입니다.
+    text = ""
+    for block in response.content:
+        if block.type == "text":
+            text = text + block.text
+    return text
+
+
+question1 = "내 이름은 지민이야. 알겠다고만 대답해 줘."
+question2 = "내 이름이 뭐라고 했지? 모르면 모른다고 말해 줘."
+
+print("[1] 첫 번째 호출")
+answer1 = ask([{"role": "user", "content": question1}])
+print(answer1)
+
+print("\n[2] 기록 없이 두 번째 호출")
+print(ask([{"role": "user", "content": question2}]))
+
+print("\n[3] 기록을 함께 보낸 호출")
+history = [
+    {"role": "user", "content": question1},
+    {"role": "assistant", "content": answer1},
+    {"role": "user", "content": question2},
+]
+print(ask(history))
+```
+
+예상 결과(답변 문장은 매번 조금씩 다릅니다):
+
+```text
+[1] 첫 번째 호출
+알겠어요, 지민님.
+
+[2] 기록 없이 두 번째 호출
+죄송하지만 이름을 말씀해 주신 적이 없어서 모르겠어요.
+
+[3] 기록을 함께 보낸 호출
+지민이라고 하셨어요.
+```
+
+2번은 이전 요청을 서버가 기억하지 못해서 이름을 모르고, 3번은 지난 대화를 `messages`에 담아 함께 보냈기 때문에 압니다. **기억하는 것은 Claude가 아니라, 대화를 쌓았다가 매번 통째로 보내는 우리 프로그램입니다.**
+
+`claude_hello.py`(15번 브랜치)에도 같은 허점이 있으므로 `try:` 안쪽의 `print("답변:", response.content[0].text)` 줄을 아래 4줄로 바꿉니다.
+
+```python
+    answer = ""
+    for block in response.content:
+        if block.type == "text":
+            answer = answer + block.text
+    print("답변:", answer)
+```
+
+바꾼 뒤의 **`claude_hello.py` 최종 전체 코드**입니다.
 
 ```python
 # Claude 호출과 오류 처리 (터미널 실습)
@@ -393,7 +208,11 @@ try:
             {"role": "user", "content": "안녕! 한 문장으로 인사해 줘."},
         ],
     )
-    print("답변:", response.content[0].text)
+    answer = ""
+    for block in response.content:
+        if block.type == "text":
+            answer = answer + block.text
+    print("답변:", answer)
 except anthropic.AuthenticationError:
     print("키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요.")
 except anthropic.NotFoundError:
@@ -407,158 +226,478 @@ except anthropic.APIStatusError as e:
     print(f"API 오류가 발생했어요. 상태 코드: {e.status_code}")
 ```
 
-예상 결과:
+(이 파일의 `max_tokens=200`도 생각 Token이 포함되므로, 답이 잘리면 값을 키웁니다.)
 
-```text
-정상:                답변: 안녕하세요! 반가워요.        (내용은 매번 다름)
+출처: [Extended thinking](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)
 
-실험 A (모델 이름 model="claude-haiku-9-9"):
-                     모델 이름을 찾을 수 없어요. model 값을 확인해 주세요.
+### 실습 4. 대화 기록을 쌓아 보내며 이어서 대화하기
 
-실험 B (키 api_key="sk-ant-wrong-key"):
-                     키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요.
-```
-
-실험 후에는 모델 이름과 `api_key=secrets["ANTHROPIC_API_KEY"]`를 꼭 원래대로 되돌립니다.
-
-| 오류 종류             | 의미                                                                         |
-| --------------------- | ---------------------------------------------------------------------------- |
-| `AuthenticationError` | 키가 틀렸습니다. (HTTP 401)                                                  |
-| `NotFoundError`       | 모델 이름 등을 찾을 수 없습니다. (HTTP 404)                                  |
-| `BadRequestError`     | 요청이 잘못되었습니다. 사용 한도에 도달했을 때도 이 오류(HTTP 400)로 옵니다. |
-| `APIConnectionError`  | 서버에 연결하지 못했습니다. (인터넷, 방화벽 등)                              |
-| `APIStatusError`      | 그 밖의 상태 코드 오류 전체를 아우르는 상위 종류입니다.                      |
-
-`except`는 위에서 아래로 검사해서 **처음 맞는 것 하나만** 실행합니다. `AuthenticationError`, `NotFoundError`, `BadRequestError`는 `APIStatusError`의 하위 종류라서, 상위 종류를 맨 위에 두면 모든 오류가 거기서 걸려 구체적인 안내가 실행되지 않습니다. 구체적인 것을 위에, 넓은 것을 아래에 둡니다. `APIConnectionError`는 서버에 닿지 못한 경우라 `APIStatusError`의 하위 종류가 아닙니다. 이 구조는 브랜치 17에서 웹 챗봇에 그대로 재사용합니다.
-
-### 실습 8. 모델 이름과 단가를 공식 문서로 확인
-
-공식 가격 문서 기준 단가입니다. 가격은 바뀔 수 있으니 공식 문서가 기준입니다.
-
-| 모델       | API ID              | 입력 (100만 Token당)                | 출력 (100만 Token당)                |
-| ---------- | ------------------- | ----------------------------------- | ----------------------------------- |
-| Haiku 5.5  | `claude-haiku-5-5`  | $0.10 (프롬프트 100,000 Token 이하) | $0.50 (프롬프트 100,000 Token 이하) |
-| Sonnet 5.5 | `claude-sonnet-5-5` | $2                                  | $10                                 |
-| Opus 5.5   | `claude-opus-5-5`   | $4                                  | $20                                 |
-
-- Haiku 5.5는 프롬프트가 100,000 Token을 넘으면 입력 $0.50, 출력 $2.50으로 올라갑니다. 높은 단가는 그 요청 전체에 적용됩니다. 우리 챗봇 질문은 100,000 Token에 한참 못 미치므로 $0.10 / $0.50 구간입니다.
-- 입력과 출력 Token은 단가가 서로 다르고, 출력이 입력의 약 5배입니다.
-- `chatbot.py`의 `calculate_cost` 기본값(`0.10`, `0.50`)이 Haiku 5.5의 100,000 Token 이하 구간 단가와 같습니다.
-
-`chatbot.py`의 `calculate_cost`에서 주석 한 줄을 고쳤습니다. 코드는 그대로입니다.
+`claude_chat.py`를 아래 코드로 바꿉니다. 호출이 실패하면 방금 넣은 사용자 메시지를 `pop()`으로 다시 빼서 기록이 어긋나지 않게 합니다.
 
 ```python
-def calculate_cost(input_tokens, output_tokens, input_price=0.10, output_price=0.50):
-    # 단가: 100만 Token당 달러. Claude Haiku 5.5의 입력 100,000 Token 이하 구간 기준 (공식 가격 문서에서 확인)
-    return (input_tokens * input_price + output_tokens * output_price) / 1000000
+# Claude와 이어서 대화하기 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+
+def ask(messages):
+    response = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=1000,
+        messages=messages,
+    )
+
+    # content에는 생각 블록 등이 섞일 수 있으므로 글(text) 블록만 이어 붙입니다.
+    text = ""
+    for block in response.content:
+        if block.type == "text":
+            text = text + block.text
+    return text
+
+
+messages = []
+
+print("Claude와 대화합니다. 끝내려면 '종료'를 입력하세요.")
+
+while True:
+    question = input("\n나: ").strip()
+
+    if question == "종료":
+        break
+
+    if question == "":
+        print("질문이 비어 있어요. 다시 입력해 주세요.")
+        continue
+
+    add_message(messages, "user", question)
+
+    try:
+        answer = ask(messages)
+    except anthropic.APIError as e:
+        messages.pop()
+        print("오류가 발생했어요. 방금 질문은 취소됩니다.")
+        print("자세한 내용:", e)
+        continue
+
+    add_message(messages, "assistant", answer)
+    print("Claude:", answer)
+
+print(f"\n대화를 마칩니다. 쌓인 메시지 개수: {len(messages)}")
 ```
 
-6단계의 입력 31 Token, 출력 148 Token으로 계산합니다.
+실행 예(답변 문장은 매번 다릅니다):
+
+```text
+Claude와 대화합니다. 끝내려면 '종료'를 입력하세요.
+
+나: 안녕, 내 이름은 지민이야.
+Claude: 안녕하세요, 지민 님! 만나서 반가워요.
+
+나: 내 이름이 뭐라고 했지?
+Claude: 지민이라고 하셨어요.
+
+나:
+질문이 비어 있어요. 다시 입력해 주세요.
+
+나: 종료
+
+대화를 마칩니다. 쌓인 메시지 개수: 4
+```
+
+질문 하나당 메시지가 2개씩(사용자 1, assistant 1) 쌓이므로 두 번 질문한 뒤 개수는 `4`입니다. 호출이 실패하면 `messages`의 마지막이 "답변 없는 사용자 메시지"로 남아 다음 요청의 대화 모양이 어긋나므로 `messages.pop()`으로 되돌립니다. `except anthropic.APIError`는 키·연결·한도 등 모든 API 오류를 묶는 상위 종류입니다.
+
+### 실습 5. usage로 실제 비용 계산 (claude_chat.py 최종 코드)
+
+`ask`가 답변 글과 입력·출력 Token 수 세 값을 돌려주고, 호출마다 비용을 계산합니다. 아래가 **`claude_chat.py` 최종 전체 코드**입니다.
+
+```python
+# Claude와 이어서 대화하기 + 실제 Token 비용 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message, calculate_cost
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+
+def ask(messages):
+    response = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=1000,
+        messages=messages,
+    )
+
+    # content에는 생각 블록 등이 섞일 수 있으므로 글(text) 블록만 이어 붙입니다.
+    text = ""
+    for block in response.content:
+        if block.type == "text":
+            text = text + block.text
+
+    return text, response.usage.input_tokens, response.usage.output_tokens
+
+
+messages = []
+total_input = 0
+total_output = 0
+total_cost = 0
+
+print("Claude와 대화합니다. 끝내려면 '종료'를 입력하세요.")
+
+while True:
+    question = input("\n나: ").strip()
+
+    if question == "종료":
+        break
+
+    if question == "":
+        print("질문이 비어 있어요. 다시 입력해 주세요.")
+        continue
+
+    add_message(messages, "user", question)
+
+    try:
+        answer, in_tokens, out_tokens = ask(messages)
+    except anthropic.APIError as e:
+        messages.pop()
+        print("오류가 발생했어요. 방금 질문은 취소됩니다.")
+        print("자세한 내용:", e)
+        continue
+
+    add_message(messages, "assistant", answer)
+
+    cost = calculate_cost(in_tokens, out_tokens)
+    total_input = total_input + in_tokens
+    total_output = total_output + out_tokens
+    total_cost = total_cost + cost
+
+    print("Claude:", answer)
+    print(f"이번 호출: 입력 {in_tokens} Token, 출력 {out_tokens} Token, 비용 ${cost:.8f}")
+    print(f"누적 비용: ${total_cost:.8f}")
+
+print("\n----- 대화 종료 -----")
+print(f"쌓인 메시지 개수: {len(messages)}")
+print(f"총 입력 Token: {total_input}")
+print(f"총 출력 Token: {total_output}")
+print(f"총 비용: ${total_cost:.8f}")
+```
+
+실행 결과(두 번 질문하고 종료했을 때의 일부):
+
+```text
+나: 안녕, 내 이름은 지민이야.
+Claude: (답변)
+이번 호출: 입력 23 Token, 출력 82 Token, 비용 $0.00004330
+누적 비용: $0.00004330
+
+나: 내 이름이 뭐라고 했지?
+Claude: 방금 지민이라고 알려주셨어요. 지민님으로 기억하고 있을게요!
+이번 호출: 입력 122 Token, 출력 36 Token, 비용 $0.00003020
+누적 비용: $0.00007350
+
+나: 종료
+
+----- 대화 종료 -----
+쌓인 메시지 개수: 4
+총 입력 Token: 145
+총 출력 Token: 118
+총 비용: $0.00007350
+```
+
+- 비용 계산: `(23 × 0.10 + 82 × 0.50) ÷ 1,000,000 = $0.0000433`
+- 두 번째 호출의 입력 Token이 `23`에서 `122`로 늘어난 것은 첫 질문과 첫 답변이 `messages`에 함께 담겨 다시 전송되었기 때문입니다.
+- `return text, 입력, 출력`처럼 여러 값을 돌려주면 `answer, in_tokens, out_tokens = ask(messages)`로 왼쪽부터 순서대로 받습니다. 순서가 `return`과 같아야 합니다.
+- 생각에 쓰인 Token도 출력 Token으로 청구되므로 `output_tokens`는 화면에 보이는 답변보다 클 수 있습니다. 서버가 알려 주는 숫자를 그대로 쓰면 청구 기준과 맞습니다.
+
+### 실습 6. 대화가 길어질수록 입력 Token이 늘어나는 것 확인
+
+`claude_tokens.py`를 새로 만듭니다. 미리 적어 둔 질문 5개를 자동으로 보내며 호출마다 Token을 출력합니다.
+
+```python
+# 대화가 길어질수록 입력 Token이 늘어나는 것 확인 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message, calculate_cost
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+
+def ask(messages):
+    response = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=1000,
+        messages=messages,
+    )
+
+    text = ""
+    for block in response.content:
+        if block.type == "text":
+            text = text + block.text
+
+    return text, response.usage.input_tokens, response.usage.output_tokens
+
+
+questions = [
+    "안녕, 내 이름은 지민이야. 한 문장으로 답해 줘.",
+    "내가 좋아하는 색은 파란색이야. 한 문장으로 답해 줘.",
+    "내 취미는 등산이야. 한 문장으로 답해 줘.",
+    "지금까지 내가 말한 것을 한 문장으로 요약해 줘.",
+    "내 이름이 뭐였지? 이름만 답해 줘.",
+]
+
+messages = []
+turn = 0
+total_input = 0
+total_output = 0
+
+for question in questions:
+    turn = turn + 1
+
+    add_message(messages, "user", question)
+    sent_count = len(messages)
+
+    answer, in_tokens, out_tokens = ask(messages)
+    add_message(messages, "assistant", answer)
+
+    total_input = total_input + in_tokens
+    total_output = total_output + out_tokens
+
+    print(f"{turn}번째 질문: 보낸 메시지 {sent_count}개, 입력 {in_tokens} Token, 출력 {out_tokens} Token, 누적 입력 {total_input} Token")
+
+print("\n마지막 답변:", answer)
+print(f"총 입력 Token: {total_input}")
+print(f"총 출력 Token: {total_output}")
+print(f"총 비용: ${calculate_cost(total_input, total_output):.8f}")
+```
+
+실행 결과(Token 숫자는 실행할 때마다 다릅니다):
+
+```text
+1번째 질문: 보낸 메시지 1개, 입력 38 Token, 출력 24 Token, 누적 입력 38 Token
+2번째 질문: 보낸 메시지 3개, 입력 96 Token, 출력 55 Token, 누적 입력 134 Token
+3번째 질문: 보낸 메시지 5개, 입력 178 Token, 출력 62 Token, 누적 입력 312 Token
+4번째 질문: 보낸 메시지 7개, 입력 270 Token, 출력 56 Token, 누적 입력 582 Token
+5번째 질문: 보낸 메시지 9개, 입력 351 Token, 출력 4 Token, 누적 입력 933 Token
+
+마지막 답변: 지민
+총 입력 Token: 933
+총 출력 Token: 201
+총 비용: $0.00019380
+```
+
+- 보낸 메시지가 `1, 3, 5, 7, 9개`로 늘어나고, 입력 Token도 `38 → 96 → 178 → 270 → 351`로 커집니다.
+- 5번째 입력(351)은 1번째 입력(38)의 약 9배입니다. 지난 대화가 매번 다시 입력으로 청구되기 때문입니다.
+- 총 입력 `933`은 각 호출의 입력을 모두 더한 값이라, 마지막 한 호출의 입력 `351`보다 훨씬 큽니다. 같은 첫 질문이 5번 모두 청구된 것입니다.
+- `sent_count = len(messages)`는 질문을 넣은 직후, 답을 넣기 전의 개수라서 이번 호출로 실제 보낸 메시지 개수입니다.
+- 대화가 길어질수록 호출 한 번이 점점 비싸집니다. 이를 줄이는 기록 제한은 브랜치 26에서 배웁니다.
+
+### 실습 7. 어림 비용(글자 수)과 실제 비용(Token) 비교
+
+`claude_tokens.py`를 아래 코드로 바꿉니다. 아래가 **`claude_tokens.py` 최종 전체 코드**입니다.
+
+```python
+# 어림 비용(글자 수)과 실제 비용(Token) 비교 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message, calculate_cost
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+
+def ask(messages):
+    response = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=1000,
+        messages=messages,
+    )
+
+    text = ""
+    for block in response.content:
+        if block.type == "text":
+            text = text + block.text
+
+    return text, response.usage.input_tokens, response.usage.output_tokens
+
+
+questions = [
+    "안녕, 내 이름은 지민이야. 한 문장으로 답해 줘.",
+    "내가 좋아하는 색은 파란색이야. 한 문장으로 답해 줘.",
+    "내 취미는 등산이야. 한 문장으로 답해 줘.",
+    "지금까지 내가 말한 것을 한 문장으로 요약해 줘.",
+    "내 이름이 뭐였지? 이름만 답해 줘.",
+]
+
+messages = []
+turn = 0
+total_estimate = 0
+total_actual = 0
+
+for question in questions:
+    turn = turn + 1
+
+    add_message(messages, "user", question)
+    answer, in_tokens, out_tokens = ask(messages)
+    add_message(messages, "assistant", answer)
+
+    estimate = calculate_cost(len(question), len(answer))
+    actual = calculate_cost(in_tokens, out_tokens)
+
+    total_estimate = total_estimate + estimate
+    total_actual = total_actual + actual
+
+    print(f"{turn}번째: 어림 ${estimate:.8f} / 실제 ${actual:.8f}")
+
+print(f"\n어림 합계: ${total_estimate:.8f}")
+print(f"실제 합계: ${total_actual:.8f}")
+print(f"실제는 어림의 {total_actual / total_estimate:.1f}배")
+```
+
+실행 결과:
+
+```text
+1번째: 어림 $0.00001330 / 실제 $0.00001580
+2번째: 어림 $0.00002750 / 실제 $0.00003710
+3번째: 어림 $0.00003240 / 실제 $0.00005130
+4번째: 어림 $0.00001820 / 실제 $0.00004450
+5번째: 어림 $0.00000300 / 실제 $0.00003540
+
+어림 합계: $0.00009440
+실제 합계: $0.00018410
+실제는 어림의 2.0배
+```
+
+실제 비용이 더 큰 이유는 어림(`len(question)`, `len(answer)`)이 ① 지난 대화를 입력에 포함하지 않고, ② 글자 수를 Token 수처럼 쓰며, ③ 생각에 쓴 Token을 빠뜨리기 때문입니다. 5번째 턴은 답이 `지민` 한 단어라 어림 `$0.00000300`이지만 실제는 `$0.00003540`으로 약 12배입니다. 답이 짧아도 지난 대화 전체를 다시 보내는 입력 비용은 그대로 들기 때문입니다. 챗봇의 비용 표시에는 글자 수 어림이 아니라 응답의 `usage`를 써야 청구 기준과 맞습니다. `{값:.1f}`는 소수점 한 자리 표시입니다.
+
+### 실습 8. 한 번에 최대 얼마까지 드는지 계산 (`max_tokens`)
+
+한 번 호출의 최대 비용 = 입력 비용 + `max_tokens` × 출력 단가입니다. 출력(생각 Token 포함)이 `max_tokens`를 넘을 수 없기 때문입니다. 실습 6의 5번째 호출(입력 351 Token, 실제 출력 4 Token)로 계산합니다.
 
 ```python
 from chatbot import calculate_cost
-calculate_cost(31, 148)
-calculate_cost(31, 148, 2, 10)
-calculate_cost(31, 148, 4, 20)
+calculate_cost(351, 4)
+calculate_cost(351, 1000)
+calculate_cost(351, 200)
+calculate_cost(351, 2000)
+calculate_cost(351, 1000) / calculate_cost(351, 4)
+1 / calculate_cost(351, 1000)
 ```
 
 ```text
-7.709999999999999e-05
-0.001542
-0.003084
+3.71e-05
+0.0005351
+0.0001351
+0.0010351
+14.423180592991915
+1868.8095683049896
 ```
 
-| 모델       | 같은 요청(입력 31, 출력 148)의 비용 |
-| ---------- | ----------------------------------- |
-| Haiku 5.5  | $0.00007710                         |
-| Sonnet 5.5 | $0.00154200 (Haiku의 약 20배)       |
-| Opus 5.5   | $0.00308400 (Haiku의 약 40배)       |
+| 계산                        | 값            | 뜻                                          |
+| --------------------------- | ------------- | ------------------------------------------- |
+| `calculate_cost(351, 4)`    | `$0.00003710` | 실제로 든 비용                              |
+| `calculate_cost(351, 1000)` | `$0.00053510` | `max_tokens=1000`일 때의 **최대** 비용      |
+| `calculate_cost(351, 200)`  | `$0.00013510` | `max_tokens=200`으로 줄였을 때의 최대 비용  |
+| `calculate_cost(351, 2000)` | `$0.00103510` | `max_tokens=2000`으로 늘렸을 때의 최대 비용 |
 
-`7.709999999999999e-05`는 `0.0000771`에 컴퓨터 계산 오차가 섞인 지수 표기이고, `e-05`는 소수점을 왼쪽으로 5칸 옮긴다는 뜻입니다. 화면에는 `f"{값:.8f}"`로 `0.00007710`처럼 보여 줍니다. 계산식은 `(입력 Token × 입력 단가 + 출력 Token × 출력 단가) ÷ 1,000,000`입니다. 모델에 따라 같은 요청의 비용이 크게 다르므로, 실습 기본 모델로 가장 저렴한 Haiku 5.5를 씁니다. 지금까지 챗봇 화면에서 쓰던 `len(question)`(글자 수) 계산은 어림값이었고, 진짜 Token 수는 `response.usage`에서 얻습니다. 이를 챗봇 화면에 연결하는 것은 브랜치 16~17에서 합니다.
-
-출처: [Pricing](https://platform.claude.com/docs/en/about-claude/pricing), [Models overview](https://platform.claude.com/docs/en/about-claude/models/overview)
+- 최대 비용은 실제 비용의 약 14.4배입니다. 실제는 보통 최대보다 훨씬 작지만, 최대를 알면 "아무리 많이 나와도 이 이상은 안 든다"는 상한을 알 수 있습니다.
+- `max_tokens`를 줄이면 최대 비용이 줄지만, 답이 길면 문장 중간에서 **잘립니다.** (`stop_reason`이 `"max_tokens"`)
+- `1 / calculate_cost(351, 1000)`은 최악의 경우로 계속 호출해도 $1로 약 1868번 호출할 수 있다는 뜻입니다.
+- 비용을 통제하는 장치는 ① Console의 월 사용 한도(브랜치 15), ② 호출마다 `max_tokens`, ③ 보내는 대화 기록의 길이(브랜치 26)입니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                                                   | 원인과 해결                                                                               |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `FileNotFoundError: ... secrets.toml`                                  | 프로젝트 최상위 폴더가 아닌 곳에서 실행했습니다. `cd`로 이동합니다.                       |
-| `ModuleNotFoundError: No module named 'anthropic'`                     | 가상환경이 꺼져 있습니다. `source .venv/Scripts/activate` 후 다시 실행합니다.             |
-| `tomllib.TOMLDecodeError`                                              | `secrets.toml`의 큰따옴표가 빠졌거나 형식이 틀렸습니다.                                   |
-| `KeyError: 'ANTHROPIC_API_KEY'`                                        | `secrets.toml`의 이름 철자(대소문자, 밑줄)가 다릅니다.                                    |
-| `TypeError: File must be opened in binary mode`                        | `tomllib.load`용 파일을 `"r"`로 열었습니다. `"rb"`로 엽니다.                              |
-| `anthropic.AuthenticationError` (401)                                  | 키가 틀렸거나 잘못 복사됐습니다. 따옴표·공백을 확인하고 필요하면 새 키를 발급합니다.      |
-| `anthropic.NotFoundError`                                              | 모델 이름 철자가 틀렸습니다. `"claude-haiku-5-5"`를 확인합니다.                           |
-| `BadRequestError` + `You have reached your specified API usage limits` | 설정한 사용 한도에 도달했습니다. Console의 Spend limits에서 확인합니다.                   |
-| `anthropic.APIConnectionError`                                         | 인터넷 연결, 방화벽, 프록시를 확인합니다.                                                 |
-| `AttributeError: 'list' object has no attribute 'text'`                | `response.content.text`처럼 `[0]`을 빼먹었습니다. `response.content[0].text`입니다.       |
-| 답이 중간에 끊김                                                       | `max_tokens`가 작습니다. `stop_reason`이 `max_tokens`인지 확인하고 값을 키웁니다.         |
-| 모든 오류가 마지막 `APIStatusError` 안내로만 나옴                      | `APIStatusError`를 맨 위에 두었습니다. 구체적인 종류를 위에 둡니다.                       |
-| `git status`에 `.streamlit/`이 보임                                    | `.gitignore`에 `.streamlit/secrets.toml`이 없습니다. 커밋하지 말고 바로 확인합니다.       |
-| 키가 Git에 올라감                                                      | 즉시 Console에서 그 키를 삭제하고 새로 발급합니다. 올라간 키는 이미 노출된 것으로 봅니다. |
+| 증상                                                             | 원인과 해결                                                                                                                                   |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AttributeError: 'ThinkingBlock' object has no attribute 'text'` | `response.content[0].text`로 읽었는데 첫 블록이 생각 블록입니다. `for block in response.content:`으로 `block.type == "text"`인 것만 모읍니다. |
+| 답이 빈 문자열이거나 중간에 잘림                                 | `max_tokens`가 작아 생각에 다 쓰였습니다. 값을 키우고 `stop_reason`을 확인합니다.                                                             |
+| `[2]`에서도 이름을 알고 있음                                     | 2번 호출에 이전 대화를 넣었습니다. 질문 한 줄만 보내야 합니다.                                                                                |
+| 두 번째 질문에서 이름을 모름                                     | `add_message(messages, "assistant", answer)` 줄이 빠졌습니다.                                                                                 |
+| `ValueError: not enough values to unpack`                        | `return`에 쓴 값의 개수와 받는 변수 개수가 다릅니다. 둘 다 3개여야 합니다.                                                                    |
+| 입력 Token이 매번 비슷함                                         | `messages = []`를 반복 안에서 매번 새로 만들고 있습니다. 반복 위에 한 번만 둡니다.                                                            |
+| 실제 비용이 어림보다 작아 보임                                   | 첫 턴에서는 간혹 그렇습니다. 합계와 뒤쪽 턴을 봅니다.                                                                                         |
+| `ModuleNotFoundError: No module named 'chatbot'`                 | 프로젝트 최상위 폴더가 아닌 곳에서 실행했습니다.                                                                                              |
+| `anthropic.BadRequestError`                                      | `messages`의 괄호, 쉼표, `role`·`content` 철자를 확인합니다.                                                                                  |
+| 인증·모델·한도 오류                                              | 브랜치 15 오류표를 확인합니다.                                                                                                                |
 
 ### 확인 문제
 
-**문제 1.** API Key를 코드 안에 `key = "sk-ant-..."`처럼 직접 쓰면 안 되는 이유는 무엇입니까?
+**문제 1.** Claude에게 "내 이름이 뭐였지?"를 한 줄만 보내면 모르고, 지난 대화와 함께 보내면 아는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-코드는 Git으로 GitHub에 올라가고, 키가 올라가면 누구나 내 계정으로 요금이 청구되는 요청을 보낼 수 있기 때문입니다. 키는 `.streamlit/secrets.toml`처럼 `.gitignore`에 등록된 파일에 둡니다.
+Claude API는 요청 하나하나가 독립적이라 서버가 이전 요청을 기억하지 못하기 때문입니다. 지난 대화를 `messages`에 담아 함께 보내야 Claude가 앞부분을 읽고 답할 수 있습니다.
 
 </details>
 
-**문제 2.** `tomllib.load(file)`을 쓰려면 파일을 어떤 모드로 열어야 합니까?
+**문제 2.** `response.content[0].text` 대신 글 블록만 골라 읽어야 하는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`"rb"` (바이너리 읽기) 입니다. `tomllib`이 파일을 직접 UTF-8로 해석하도록 설계되어 있어 원본 바이트를 받아야 하기 때문입니다.
+`content`는 여러 종류의 블록 리스트이고, 첫 블록이 생각 요약 블록(`ThinkingBlock`)일 수 있습니다. 생각 블록에는 `.text`가 없어 `AttributeError`가 납니다. `block.type == "text"`인 블록의 `.text`만 이어 붙이면 안전합니다.
 
 </details>
 
-**문제 3.** `response.stop_reason`이 `"max_tokens"`이면 어떤 일이 일어난 것입니까?
+**문제 3.** 대화가 길어질수록 호출마다 입력 Token이 커지는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-답변이 `max_tokens` 한도에 도달해서 문장 중간에 잘렸다는 뜻입니다. 정상 종료는 `"end_turn"`입니다.
+매 호출마다 지난 질문과 답변을 모두 다시 보내기 때문에, 지난 대화가 입력 Token으로 반복해서 청구되기 때문입니다.
 
 </details>
 
-**문제 4.** `except anthropic.APIStatusError`를 `except anthropic.AuthenticationError`보다 위에 두면 안 되는 이유는 무엇입니까?
+**문제 4.** 글자 수 어림 비용(`len(question)`, `len(answer)`)이 실제 비용보다 작게 나오는 이유 두 가지를 말해 보세요.
 
 <details>
 <summary>정답 보기</summary>
 
-`AuthenticationError`는 `APIStatusError`의 하위 종류라서, 상위 종류를 위에 두면 키 오류도 그 줄에서 먼저 걸려 구체적인 안내가 실행되지 않기 때문입니다. `except`는 위에서부터 처음 맞는 것 하나만 실행합니다.
+① 지난 대화가 입력에 포함되는 것을 계산하지 않습니다. ② 글자 수가 Token 수와 다르고, 생각에 쓰인 Token도 출력으로 청구되지만 화면의 답변 글자 수에는 안 보입니다.
 
 </details>
 
-**문제 5.** 입력 Token 100, 출력 Token 200일 때 Haiku 5.5(입력 $0.10, 출력 $0.50, 100만 Token당)의 비용은 얼마입니까?
+**문제 5.** 입력 200 Token, `max_tokens=500`일 때 Haiku 5.5(입력 $0.10, 출력 $0.50, 100만 Token당)로 한 번 호출했을 때의 최대 비용은 얼마입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`(100 × 0.10 + 200 × 0.50) ÷ 1,000,000 = 110 ÷ 1,000,000 = 0.00011` 달러입니다. `$0.00011000`으로 표시합니다.
+`(200 × 0.10 + 500 × 0.50) ÷ 1,000,000 = (20 + 250) ÷ 1,000,000 = 0.00027` 달러입니다. `$0.00027000`으로 표시합니다.
 
 </details>
 
-**문제 6.** 응답에서 입력·출력 Token 수는 어디에서 꺼냅니까?
+**문제 6.** 호출이 실패했을 때 방금 `messages`에 넣은 사용자 메시지를 `pop()`으로 빼는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`response.usage.input_tokens`와 `response.usage.output_tokens` 입니다.
+실패한 채로 두면 `messages`의 마지막이 답변 없는 사용자 메시지로 남고, 다음 질문을 넣으면 사용자 메시지가 연달아 두 개가 되어 대화 모양이 어긋나기 때문입니다.
 
 </details>
 
 ### 핵심 정리
 
-- API Key는 비밀번호와 같습니다. **사용 한도를 먼저 정하고** 키를 만들며, 키는 코드가 아니라 `.streamlit/secrets.toml`에만 둡니다. 이 파일이 Git에 안 올라가는지 `git check-ignore`로 확인합니다.
-- `anthropic.Anthropic(api_key=...)`로 클라이언트를 만들고 `client.messages.create(model, max_tokens, messages)`로 요청합니다. `messages`는 브랜치 07의 메시지 모양과 같습니다.
-- 답변은 `response.content[0].text`, 멈춘 이유는 `response.stop_reason`, Token 사용량은 `response.usage`에서 꺼냅니다.
-- Token 수는 글자 수와 다릅니다. 비용은 입력 Token과 출력 Token의 양으로 계산되고, 출력 단가가 더 비쌉니다.
-- 오류는 `try` / `except`로 종류별로 처리하고, 구체적인 종류를 위에 둡니다.
-- Haiku 5.5(`claude-haiku-5-5`)는 입력 $0.10, 출력 $0.50(100만 Token당, 프롬프트 100,000 Token 이하)이며 `calculate_cost` 기본값과 같습니다. 가격은 공식 가격 문서가 기준입니다.
-- 아직 챗봇 화면은 규칙표 답변입니다. Claude를 화면에 연결하는 것은 브랜치 16~17에서 합니다.
+- `messages`는 대화 한 번의 전체 모습입니다. Claude는 기억하지 못하므로 **지난 대화를 매번 통째로 보내야** 합니다.
+- 응답의 `content`에서 답은 `block.type == "text"`인 블록의 `.text`를 이어 붙여 꺼냅니다. `content[0]`이 답이라고 가정하지 않습니다.
+- 진짜 Token 수는 `response.usage`(`input_tokens`, `output_tokens`)에 있습니다. 비용은 `calculate_cost(입력 Token, 출력 Token)`로 계산합니다. 글자 수 어림은 실제보다 작게 나옵니다.
+- 대화가 길어질수록 지난 대화가 매번 다시 입력으로 청구되어 호출마다 비용이 커집니다.
+- 생각에 쓰인 Token도 `max_tokens`에 포함되고 출력 Token으로 청구됩니다.
+- 한 번 호출의 최대 비용은 입력 비용 + `max_tokens` × 출력 단가입니다. 비용 통제는 ① 월 사용 한도 ② `max_tokens` ③ 대화 기록 길이 제한 세 가지입니다.
+- 호출이 실패하면 `messages.pop()`으로 방금 넣은 사용자 메시지를 되돌립니다.
+- 터미널 실습용 `ask` 함수는 임시이고, 브랜치 17에서 챗봇의 두뇌(`chatbot.py`)로 옮겨 웹 화면에 연결합니다.

@@ -16,7 +16,11 @@ try:
             {"role": "user", "content": "안녕! 한 문장으로 인사해 줘."},
         ],
     )
-    print("답변:", response.content[0].text)
+    answer = ""
+    for block in response.content:
+        if block.type == "text":
+            answer = answer + block.text
+    print("답변:", answer)
 except anthropic.AuthenticationError:
     print("키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요.")
 except anthropic.NotFoundError:
