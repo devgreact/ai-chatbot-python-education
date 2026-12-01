@@ -1,268 +1,198 @@
-## 05. 반복문 (while, for)
+## 06. 리스트
 
-> 브랜치: `05` / 예상 시간: 2.5시간
+> 브랜치: `06` / 예상 시간: 2.5시간
 
 ### 이번 브랜치의 목표
 
-같은 일을 여러 번 반복하는 `while`과 `for`를 배우고, `app.py`가 `종료`를 입력할 때까지 계속 대화하면서 대화 횟수와 누적 비용을 보여 주게 만듭니다.
+여러 값을 순서대로 담는 리스트를 배우고, `app.py`가 질문과 답변을 대화 기록 리스트에 쌓고 `기록`을 입력하면 보여 주게 만듭니다.
 
 ### 핵심 개념
 
-| 개념                | 설명                                                                           |
-| ------------------- | ------------------------------------------------------------------------------ |
-| `while 조건:`       | 조건이 `True`인 동안 반복합니다. 처음부터 `False`면 한 번도 실행되지 않습니다. |
-| `while True:`       | 끝없이 반복합니다. `break`로 빠져나옵니다.                                     |
-| `break`             | 반복 **전체를 끝냅니다.**                                                      |
-| `continue`          | **이번 바퀴만 건너뛰고** 다음 바퀴로 갑니다.                                   |
-| `for 변수 in 모음:` | 모음에서 값을 하나씩 꺼내 반복합니다.                                          |
-| `range(끝)`         | 0부터 `끝-1`까지의 숫자입니다.                                                 |
-| `range(시작, 끝)`   | `시작`부터 `끝-1`까지의 숫자입니다.                                            |
-| 누적                | 반복 **전에** 0으로 시작하고, 반복 **안에서** 더합니다.                        |
+| 개념                    | 설명                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------ |
+| 리스트                  | `[값1, 값2, 값3]`. 여러 값을 순서대로 한 변수에 담습니다.                      |
+| 인덱스                  | 각 칸의 번호입니다. **0부터** 시작합니다. `리스트[-1]`은 맨 뒤 값입니다.       |
+| `append(값)`            | 맨 뒤에 추가합니다.                                                            |
+| `리스트[번호] = 값`     | 그 번호의 값을 바꿉니다.                                                       |
+| `remove(값)`            | 그 값을 찾아 삭제합니다.                                                       |
+| `pop()`                 | 맨 뒤 값을 꺼내면서 삭제합니다.                                                |
+| `len(리스트)`           | 값의 개수입니다.                                                               |
+| `값 in 리스트`          | 리스트 안에 값이 있는지 `True`/`False`로 알려 줍니다.                          |
+| 슬라이싱                | `리스트[시작:끝]`. 끝 번호는 포함되지 않습니다. 원래 리스트는 바뀌지 않습니다. |
+| `split()`               | 문자열을 쪼개 리스트로 만듭니다.                                               |
+| `"구분자".join(리스트)` | 리스트(문자열만)를 하나의 문자열로 합칩니다.                                   |
 
-### 실습 1. while 반복
+### 실습 1. 리스트 만들기와 인덱스
 
 ```python
-count = 1
-while count <= 3:
-    print(count)
-    count = count + 1
-print("반복 끝")
+fruits = ["사과", "바나나", "포도"]
+print(fruits)
+print(fruits[0])
+print(fruits[2])
+print(fruits[-1])
+print(fruits[3])
 ```
 
 ```text
-1
-2
+['사과', '바나나', '포도']
+사과
+포도
+포도
+Traceback (most recent call last):
+  File "<stdin>", line 1, in <module>
+IndexError: list index out of range
+```
+
+- 마지막 줄의 `IndexError`는 일부러 낸 오류입니다. 칸이 3개라 번호는 0, 1, 2까지만 있습니다.
+- 확인: `fruits[1]`은 `바나나`입니다.
+
+### 실습 2. 추가, 수정, 삭제
+
+```python
+colors = ["빨강", "파랑"]
+colors.append("초록")
+print(colors)
+colors[1] = "노랑"
+print(colors)
+colors.remove("빨강")
+print(colors)
+last = colors.pop()
+print(last)
+print(colors)
+```
+
+```text
+['빨강', '파랑', '초록']
+['빨강', '노랑', '초록']
+['노랑', '초록']
+초록
+['노랑']
+```
+
+- `append`, `remove`는 리스트를 바꾸기만 하고 화면에는 아무것도 출력하지 않습니다.
+- 확인: `nums = [1, 2, 3]`에 `append(4)`, `nums[0] = 9` 후 출력하면 `[9, 2, 3, 4]`입니다.
+
+### 실습 3. len, in, for
+
+```python
+fruits = ["사과", "바나나", "포도"]
+print(len(fruits))
+print("사과" in fruits)
+print("딸기" in fruits)
+print("딸기" not in fruits)
+for fruit in fruits:
+    print(fruit)
+empty = []
+print(len(empty))
+```
+
+```text
 3
-반복 끝
-```
-
-- `count`가 4가 되면 `count <= 3`이 `False`가 되어 반복이 끝납니다.
-- 조건이 처음부터 `False`면 한 번도 반복하지 않습니다.
-- `print("반복 끝")`은 들여쓰기가 없으므로 반복이 끝난 뒤 한 번만 실행됩니다.
-
-### 실습 2. while True와 break
-
-```python
-while True:
-    text = input("입력(종료하려면 종료): ")
-    if text == "종료":
-        break
-    print("입력한 말:", text)
-```
-
-```text
-입력(종료하려면 종료): 안녕
-입력한 말: 안녕
-입력(종료하려면 종료): 종료
-```
-
-### 실습 3. for와 range
-
-```python
-for number in range(3):
-    print(number)
-for number in range(1, 4):
-    print(number)
-```
-
-```text
+True
+False
+True
+사과
+바나나
+포도
 0
-1
-2
-1
-2
+```
+
+- 확인: `names = ["가", "나"]`에 `append("다")` 후 `print(len(names), "라" in names)`는 `3 False`입니다.
+
+### 실습 4. 슬라이싱
+
+```python
+fruits = ["사과", "바나나", "포도", "딸기", "수박"]
+print(fruits[0:2])
+print(fruits[1:4])
+print(fruits[:3])
+print(fruits[3:])
+print(fruits[-2:])
+print(fruits)
+```
+
+```text
+['사과', '바나나']
+['바나나', '포도', '딸기']
+['사과', '바나나', '포도']
+['딸기', '수박']
+['딸기', '수박']
+['사과', '바나나', '포도', '딸기', '수박']
+```
+
+- 확인: `nums = [10, 20, 30, 40, 50]`에서 `nums[1:3]`은 `[20, 30]`, `nums[-2:]`는 `[40, 50]`입니다.
+
+### 실습 5. split과 join
+
+```python
+text = "사과 바나나 포도"
+words = text.split()
+print(words)
+print(len(words))
+print("a,b,c".split(","))
+print("-".join(words))
+print(" ".join(words))
+```
+
+```text
+['사과', '바나나', '포도']
 3
+['a', 'b', 'c']
+사과-바나나-포도
+사과 바나나 포도
 ```
 
-### 실습 4. 글자 하나씩 꺼내기
+- 확인: `"-".join(["1", "2", "3"])`은 `1-2-3`입니다.
+
+### 실습 6. 대화 기록 쌓기
 
 ```python
-for letter in "AI":
-    print(letter)
+history = []
+history.append("사용자: 안녕")
+history.append("AI: 안녕하세요!")
+history.append("사용자: 비용이 궁금해요")
+history.append("AI: 비용은 Token으로 계산돼요.")
+print(len(history))
+for line in history:
+    print(line)
+print(history[-2:])
 ```
 
 ```text
-A
-I
-```
-
-문자열은 글자 하나씩 꺼낼 수 있어서, `"AI"`는 2번 반복됩니다.
-
-### 실습 5. 누적하기
-
-```python
-total = 0
-for number in range(1, 6):
-    total = total + number
-print(total)
-count = 0
-for letter in "banana":
-    if letter == "a":
-        count = count + 1
-print(count)
-```
-
-```text
-15
-3
-```
-
-- `total`은 `1 + 2 + 3 + 4 + 5 = 15`입니다.
-- `"banana"`에는 `a`가 3개 있습니다.
-- `range(1, 4)`의 숫자를 모두 더하면 `1 + 2 + 3 = 6`입니다.
-
-### 실습 6. continue
-
-```python
-for number in range(1, 6):
-    if number == 3:
-        continue
-    print(number)
-```
-
-```text
-1
-2
 4
-5
+사용자: 안녕
+AI: 안녕하세요!
+사용자: 비용이 궁금해요
+AI: 비용은 Token으로 계산돼요.
+['사용자: 비용이 궁금해요', 'AI: 비용은 Token으로 계산돼요.']
 ```
 
-`number`가 3일 때만 `print`를 건너뜁니다. `break`였다면 `1, 2`만 출력됩니다. 확인 문제: `range(1, 5)`에서 `number == 2`일 때 `continue`하면 `1, 3, 4`가 출력됩니다.
+- `history[-2:]`처럼 최근 기록만 꺼내는 방법은 대화가 길어질 때 쓰입니다. (브랜치 26)
+- 확인: `["a", "b", "c"]`에 `append("d")` 후 `history[-2:]`는 `['c', 'd']`입니다.
 
-### 실습 7. app.py에 반복 적용
-
-핵심 구조입니다. (전체 코드는 이 브랜치의 `app.py`)
-
-```python
-chat_count = 0
-total_cost = 0
-
-while True:
-    question = input("\nAI에게 물어볼 말을 입력하세요: ")
-    question = question.strip()
-
-    if question == "종료":
-        break
-
-    if question == "":
-        print("질문이 비어 있어요. 다시 입력해 주세요.")
-        continue
-
-    # (가짜 답변 만들기, 비용 계산)
-
-    chat_count = chat_count + 1
-    total_cost = total_cost + cost
-```
-
-입력: `홍길동` → `안녕` → (빈 입력) → `토큰 비용이 궁금해요` → `종료`
-
-```text
-AI Chat Studio Python에 오신 것을 환영합니다!
-이름을 입력하세요: 홍길동
-홍길동 님, 반갑습니다.
-대화를 끝내려면 '종료'를 입력하세요.
-
-AI에게 물어볼 말을 입력하세요: 안녕
-[1] 프로그램이 질문을 받았습니다: 안녕
-[2] (가짜) Claude 서버로 보냅니다...
-[3] 받은 답변: 안녕하세요! 무엇을 도와드릴까요?
-이번 비용: $0.00000920
-누적 비용: $0.00000920
-
-AI에게 물어볼 말을 입력하세요:
-질문이 비어 있어요. 다시 입력해 주세요.
-
-AI에게 물어볼 말을 입력하세요: 토큰 비용이 궁금해요
-[1] 프로그램이 질문을 받았습니다: 토큰 비용이 궁금해요
-[2] (가짜) Claude 서버로 보냅니다...
-[3] 받은 답변: 비용은 입력 Token과 출력 Token의 양으로 계산돼요.
-이번 비용: $0.00001760
-누적 비용: $0.00002680
-
-AI에게 물어볼 말을 입력하세요: 종료
-
------ 대화 종료 -----
-홍길동 님, 안녕히 가세요!
-총 대화 횟수: 2
-총 누적 비용: $0.00002680
-```
-
-- 빈 입력은 `continue`로 건너뛰므로 `chat_count`가 늘지 않습니다. 그래서 총 대화 횟수는 3이 아니라 2입니다.
-- `chat_count`와 `total_cost`를 `while` 안에서 0으로 만들면 매번 0으로 되돌아가므로, 반드시 반복 **위**에 둡니다.
-
-### 자주 발생하는 오류
-
-| 증상                         | 원인과 해결                                                          |
-| ---------------------------- | -------------------------------------------------------------------- |
-| 종료가 안 되고 계속 반복됨   | `break`가 없거나 조건이 바뀌지 않습니다. `Ctrl+C`로 강제 종료합니다. |
-| 합계가 마지막 값 하나만 나옴 | `total = 0`이 반복 안에 들어갔습니다.                                |
-| `IndentationError`           | 들여쓰기(4칸 단위)가 맞지 않습니다.                                  |
-
-### 확인 문제
-
-**문제 1.** 처음부터 조건이 `False`인 `while`은 몇 번 반복될까요?
-
-<details>
-<summary>정답 보기</summary>
-
-한 번도 반복되지 않습니다.
-
-</details>
-
-**문제 2.** `range(1, 4)`의 숫자를 모두 더하면 얼마일까요?
-
-<details>
-<summary>정답 보기</summary>
-
-`1 + 2 + 3 = 6`
-
-</details>
-
-**문제 3.** `break`와 `continue`의 차이는 무엇일까요?
-
-<details>
-<summary>정답 보기</summary>
-
-`break`는 반복 전체를 끝내고, `continue`는 이번 바퀴만 건너뛰고 다음 바퀴를 계속합니다.
-
-</details>
-
-**문제 4.** 누적용 변수(`total = 0`)는 반복의 안과 밖 중 어디에 두어야 할까요?
-
-<details>
-<summary>정답 보기</summary>
-
-밖(위)입니다. 안에 두면 매 바퀴 0으로 되돌아갑니다.
-
-</details>
-
-### 핵심 정리
-
-- `while`은 조건이 `True`인 동안, `for`는 모음의 값을 하나씩 꺼내며 반복합니다.
-- `break`는 반복을 끝내고 `continue`는 이번 바퀴만 건너뜁니다.
-- 누적은 반복 전 `0`으로 시작하고, 반복 안에서 `total = total + 값`으로 더합니다.
-- `app.py`는 이제 `종료`를 입력할 때까지 대화하고 대화 횟수와 누적 비용을 보여 줍니다.
+### 실습 7. app.py에 대화 기록 적용
 
 `app.py` 전체 코드입니다.
 
 ```python
-# AI Chat Studio Python - 반복 대화 + 누적 비용 계산
+# AI Chat Studio Python - 반복 대화 + 대화 기록 + 누적 비용 계산
 
 print("AI Chat Studio Python에 오신 것을 환영합니다!")
 
 name = input("이름을 입력하세요: ")
 
 print(name, "님, 반갑습니다.")
-print("대화를 끝내려면 '종료'를 입력하세요.")
+print("대화를 끝내려면 '종료', 기록을 보려면 '기록'을 입력하세요.")
 
 # 교육용 가정: 글자 수 = Token 수 (실제 Token 수와는 다를 수 있습니다)
 # 예시 단가: 100만 Token당 달러 (실제 단가는 브랜치 15에서 다시 확인합니다)
 input_price = 0.10
 output_price = 0.50
 
-# 반복 전에 누적용 변수를 0으로 만듭니다.
+# 반복 전에 누적용 변수와 기록용 리스트를 만듭니다.
 chat_count = 0
 total_cost = 0
+history = []
 
 while True:
     # 1단계: 사용자의 질문을 받습니다.
@@ -272,6 +202,14 @@ while True:
     # 종료 입력이면 반복 전체를 끝냅니다.
     if question == "종료":
         break
+
+    # 기록 입력이면 지금까지의 대화를 보여 주고 이번 바퀴를 건너뜁니다.
+    if question == "기록":
+        print("----- 대화 기록 -----")
+        for line in history:
+            print(line)
+        print(f"기록 개수: {len(history)}")
+        continue
 
     # 빈 입력이면 이번 바퀴만 건너뜁니다.
     if question == "":
@@ -297,6 +235,10 @@ while True:
 
     print("[3] 받은 답변:", answer)
 
+    # 질문과 답변을 기록에 쌓습니다.
+    history.append("사용자: " + question)
+    history.append("AI: " + answer)
+
     # 이번 대화의 비용을 계산합니다.
     input_tokens = len(question)
     output_tokens = len(answer)
@@ -313,5 +255,104 @@ while True:
 print("\n----- 대화 종료 -----")
 print(name, "님, 안녕히 가세요!")
 print(f"총 대화 횟수: {chat_count}")
+print(f"저장된 기록 개수: {len(history)}")
 print(f"총 누적 비용: ${total_cost:.8f}")
 ```
+
+입력: `홍길동` → `안녕` → `토큰 비용이 궁금해요` → `기록` → `종료`
+
+```text
+AI Chat Studio Python에 오신 것을 환영합니다!
+이름을 입력하세요: 홍길동
+홍길동 님, 반갑습니다.
+대화를 끝내려면 '종료', 기록을 보려면 '기록'을 입력하세요.
+
+AI에게 물어볼 말을 입력하세요: 안녕
+[1] 프로그램이 질문을 받았습니다: 안녕
+[2] (가짜) Claude 서버로 보냅니다...
+[3] 받은 답변: 안녕하세요! 무엇을 도와드릴까요?
+이번 비용: $0.00000920
+누적 비용: $0.00000920
+
+AI에게 물어볼 말을 입력하세요: 토큰 비용이 궁금해요
+[1] 프로그램이 질문을 받았습니다: 토큰 비용이 궁금해요
+[2] (가짜) Claude 서버로 보냅니다...
+[3] 받은 답변: 비용은 입력 Token과 출력 Token의 양으로 계산돼요.
+이번 비용: $0.00001760
+누적 비용: $0.00002680
+
+AI에게 물어볼 말을 입력하세요: 기록
+----- 대화 기록 -----
+사용자: 안녕
+AI: 안녕하세요! 무엇을 도와드릴까요?
+사용자: 토큰 비용이 궁금해요
+AI: 비용은 입력 Token과 출력 Token의 양으로 계산돼요.
+기록 개수: 4
+
+AI에게 물어볼 말을 입력하세요: 종료
+
+----- 대화 종료 -----
+홍길동 님, 안녕히 가세요!
+총 대화 횟수: 2
+저장된 기록 개수: 4
+총 누적 비용: $0.00002680
+```
+
+- `history = []`는 `while` 위에서 한 번만 만듭니다. 안에 두면 매번 비워집니다.
+- 한 번의 대화마다 질문과 답변 2개가 쌓이므로, 저장된 기록 개수는 총 대화 횟수의 2배입니다.
+- `기록`은 `continue`로 건너뛰므로 대화 횟수와 비용에 포함되지 않습니다.
+
+### 자주 발생하는 오류
+
+| 증상                                                | 원인과 해결                                                     |
+| --------------------------------------------------- | --------------------------------------------------------------- |
+| `IndexError: list index out of range`               | 없는 번호를 꺼냈습니다. 번호는 0부터, 마지막은 `len - 1`입니다. |
+| `ValueError: list.remove(x): x not in list`         | 리스트에 없는 값을 지우려 했습니다.                             |
+| `TypeError: sequence item 0: expected str instance` | `join`할 리스트 안에 숫자가 있습니다.                           |
+| 기록이 항상 비어 있음                               | `history = []`가 `while` 안에 들어갔습니다.                     |
+
+### 확인 문제
+
+**문제 1.** `fruits = ["사과", "바나나", "포도"]`일 때 `fruits[1]`과 `fruits[-1]`은 각각 무엇일까요?
+
+<details>
+<summary>정답 보기</summary>
+
+`바나나`, `포도`
+
+</details>
+
+**문제 2.** 슬라이싱 `[1:3]`에서 끝 번호 3은 포함될까요?
+
+<details>
+<summary>정답 보기</summary>
+
+포함되지 않습니다. 1번, 2번 값만 꺼냅니다.
+
+</details>
+
+**문제 3.** `"사과 바나나 포도".split()`의 결과는 무엇일까요?
+
+<details>
+<summary>정답 보기</summary>
+
+`['사과', '바나나', '포도']`
+
+</details>
+
+**문제 4.** 대화 기록 리스트(`history = []`)는 반복의 안과 밖 중 어디서 만들어야 할까요?
+
+<details>
+<summary>정답 보기</summary>
+
+밖(위)입니다. 안에서 만들면 매 바퀴 비워집니다.
+
+</details>
+
+### 핵심 정리
+
+- 리스트는 여러 값을 순서대로 담고, 번호(인덱스)는 0부터 시작합니다.
+- `append`로 추가하고, `리스트[번호] = 값`으로 수정하고, `remove`와 `pop`으로 삭제합니다.
+- `len`, `in`, `for`, 슬라이싱으로 개수 세기, 확인, 훑기, 일부 꺼내기를 합니다.
+- `split`은 문자열을 리스트로, `join`은 리스트를 문자열로 바꿉니다.
+- `app.py`는 이제 질문과 답변을 대화 기록 리스트에 쌓고, `기록`을 입력하면 보여 줍니다.
