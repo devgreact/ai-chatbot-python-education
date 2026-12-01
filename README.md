@@ -1,161 +1,168 @@
-## 06. 리스트
+## 07. 딕셔너리
 
-> 브랜치: `06` / 예상 시간: 2.5시간
+> 브랜치: `07` / 예상 시간: 2.5시간
 
 ### 이번 브랜치의 목표
 
-여러 값을 순서대로 담는 리스트를 배우고, `app.py`가 질문과 답변을 대화 기록 리스트에 쌓고 `기록`을 입력하면 보여 주게 만듭니다.
+이름표(키)로 값을 꺼내는 딕셔너리를 배우고, `app.py`의 대화 기록을 Claude API와 같은 **메시지 구조**(`role`, `content`를 가진 딕셔너리의 리스트)로 바꿉니다.
 
 ### 핵심 개념
 
-| 개념                    | 설명                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------ |
-| 리스트                  | `[값1, 값2, 값3]`. 여러 값을 순서대로 한 변수에 담습니다.                      |
-| 인덱스                  | 각 칸의 번호입니다. **0부터** 시작합니다. `리스트[-1]`은 맨 뒤 값입니다.       |
-| `append(값)`            | 맨 뒤에 추가합니다.                                                            |
-| `리스트[번호] = 값`     | 그 번호의 값을 바꿉니다.                                                       |
-| `remove(값)`            | 그 값을 찾아 삭제합니다.                                                       |
-| `pop()`                 | 맨 뒤 값을 꺼내면서 삭제합니다.                                                |
-| `len(리스트)`           | 값의 개수입니다.                                                               |
-| `값 in 리스트`          | 리스트 안에 값이 있는지 `True`/`False`로 알려 줍니다.                          |
-| 슬라이싱                | `리스트[시작:끝]`. 끝 번호는 포함되지 않습니다. 원래 리스트는 바뀌지 않습니다. |
-| `split()`               | 문자열을 쪼개 리스트로 만듭니다.                                               |
-| `"구분자".join(리스트)` | 리스트(문자열만)를 하나의 문자열로 합칩니다.                                   |
+| 개념                              | 설명                                                                             |
+| --------------------------------- | -------------------------------------------------------------------------------- |
+| 딕셔너리                          | `{키: 값, 키: 값}`. 이름표(키)로 값을 꺼냅니다.                                  |
+| `딕셔너리[키]`                    | 값을 꺼냅니다. 없는 키면 `KeyError`가 납니다.                                    |
+| `딕셔너리[키] = 값`               | 키가 없으면 추가, 있으면 수정합니다.                                             |
+| `del 딕셔너리[키]`                | 그 쌍을 삭제합니다.                                                              |
+| `키 in 딕셔너리`                  | 그 **키**가 있는지 `True`/`False`로 알려 줍니다. 값은 확인하지 않습니다.         |
+| `get(키)`                         | 키가 없어도 오류 없이 `None`을 돌려줍니다.                                       |
+| `get(키, 기본값)`                 | 키가 없으면 기본값을 돌려줍니다.                                                 |
+| `keys()`, `values()`, `items()`   | 키 전체, 값 전체, `(키, 값)` 쌍 전체입니다.                                      |
+| `for 키, 값 in 딕셔너리.items():` | 키와 값을 한 번에 받아 반복합니다.                                               |
+| `None`                            | "아무 값도 없음"을 뜻하는 특별한 값입니다.                                       |
+| 메시지 구조                       | `{"role": "user" 또는 "assistant", "content": "말한 내용"}`을 리스트에 담습니다. |
 
-### 실습 1. 리스트 만들기와 인덱스
+### 실습 1. 딕셔너리 만들기와 키로 꺼내기
 
 ```python
-fruits = ["사과", "바나나", "포도"]
-print(fruits)
-print(fruits[0])
-print(fruits[2])
-print(fruits[-1])
-print(fruits[3])
+person = {"name": "홍길동", "age": 30}
+print(person)
+print(person["name"])
+print(person["age"])
+print(person["city"])
 ```
 
 ```text
-['사과', '바나나', '포도']
-사과
-포도
-포도
+{'name': '홍길동', 'age': 30}
+홍길동
+30
 Traceback (most recent call last):
   File "<stdin>", line 1, in <module>
-IndexError: list index out of range
+KeyError: 'city'
 ```
 
-- 마지막 줄의 `IndexError`는 일부러 낸 오류입니다. 칸이 3개라 번호는 0, 1, 2까지만 있습니다.
-- 확인: `fruits[1]`은 `바나나`입니다.
+- 마지막 줄의 `KeyError`는 일부러 낸 오류입니다. `city` 키가 없기 때문입니다.
+- 확인: `message = {"role": "user", "content": "안녕"}`일 때 `message["content"]`는 `안녕`입니다.
 
 ### 실습 2. 추가, 수정, 삭제
 
 ```python
-colors = ["빨강", "파랑"]
-colors.append("초록")
-print(colors)
-colors[1] = "노랑"
-print(colors)
-colors.remove("빨강")
-print(colors)
-last = colors.pop()
-print(last)
-print(colors)
+person = {"name": "홍길동", "age": 30}
+person["city"] = "서울"
+print(person)
+person["age"] = 31
+print(person)
+del person["city"]
+print(person)
+print(len(person))
 ```
 
 ```text
-['빨강', '파랑', '초록']
-['빨강', '노랑', '초록']
-['노랑', '초록']
-초록
-['노랑']
+{'name': '홍길동', 'age': 30, 'city': '서울'}
+{'name': '홍길동', 'age': 31, 'city': '서울'}
+{'name': '홍길동', 'age': 31}
+2
 ```
 
-- `append`, `remove`는 리스트를 바꾸기만 하고 화면에는 아무것도 출력하지 않습니다.
-- 확인: `nums = [1, 2, 3]`에 `append(4)`, `nums[0] = 9` 후 출력하면 `[9, 2, 3, 4]`입니다.
+- 없는 키에 값을 넣으면 추가, 있는 키에 값을 넣으면 수정입니다.
+- 확인: `info = {"a": 1}`에 `info["b"] = 2`, `info["a"] = 9` 후 출력하면 `{'a': 9, 'b': 2}`입니다.
 
-### 실습 3. len, in, for
+### 실습 3. 키 확인과 get
 
 ```python
-fruits = ["사과", "바나나", "포도"]
-print(len(fruits))
-print("사과" in fruits)
-print("딸기" in fruits)
-print("딸기" not in fruits)
-for fruit in fruits:
-    print(fruit)
-empty = []
-print(len(empty))
+person = {"name": "홍길동", "age": 30}
+print("name" in person)
+print("city" in person)
+print("홍길동" in person)
+print(person.get("name"))
+print(person.get("city"))
+print(person.get("city", "모름"))
 ```
 
 ```text
-3
 True
 False
-True
-사과
-바나나
-포도
-0
+False
+홍길동
+None
+모름
 ```
 
-- 확인: `names = ["가", "나"]`에 `append("다")` 후 `print(len(names), "라" in names)`는 `3 False`입니다.
+- `"홍길동" in person`은 `False`입니다. `in`은 키만 확인하고, `홍길동`은 값이기 때문입니다.
+- 확인: `info = {"a": 1}`에서 `print("a" in info, info.get("b", 0))`은 `True 0`입니다.
 
-### 실습 4. 슬라이싱
+### 실습 4. keys, values, items
 
 ```python
-fruits = ["사과", "바나나", "포도", "딸기", "수박"]
-print(fruits[0:2])
-print(fruits[1:4])
-print(fruits[:3])
-print(fruits[3:])
-print(fruits[-2:])
-print(fruits)
+person = {"name": "홍길동", "age": 30}
+print(list(person.keys()))
+print(list(person.values()))
+for key in person:
+    print(key)
+for key, value in person.items():
+    print(key, value)
 ```
 
 ```text
-['사과', '바나나']
-['바나나', '포도', '딸기']
-['사과', '바나나', '포도']
-['딸기', '수박']
-['딸기', '수박']
-['사과', '바나나', '포도', '딸기', '수박']
+['name', 'age']
+['홍길동', 30]
+name
+age
+name 홍길동
+age 30
 ```
 
-- 확인: `nums = [10, 20, 30, 40, 50]`에서 `nums[1:3]`은 `[20, 30]`, `nums[-2:]`는 `[40, 50]`입니다.
+- `for key in person:`은 값이 아니라 **키**를 꺼냅니다.
+- 확인: `info = {"x": 1, "y": 2}`를 `items()`로 반복하면 `x 1`, `y 2`가 출력됩니다.
 
-### 실습 5. split과 join
+### 실습 5. 딕셔너리를 리스트에 담기 (메시지 구조)
 
 ```python
-text = "사과 바나나 포도"
-words = text.split()
-print(words)
-print(len(words))
-print("a,b,c".split(","))
-print("-".join(words))
-print(" ".join(words))
+messages = []
+messages.append({"role": "user", "content": "안녕"})
+messages.append({"role": "assistant", "content": "안녕하세요!"})
+print(messages)
+print(len(messages))
+print(messages[0])
+print(messages[0]["content"])
+print(messages[-1]["role"])
+for message in messages:
+    print(message["role"], ":", message["content"])
 ```
 
 ```text
-['사과', '바나나', '포도']
-3
-['a', 'b', 'c']
-사과-바나나-포도
-사과 바나나 포도
+[{'role': 'user', 'content': '안녕'}, {'role': 'assistant', 'content': '안녕하세요!'}]
+2
+{'role': 'user', 'content': '안녕'}
+안녕
+assistant
+user : 안녕
+assistant : 안녕하세요!
 ```
 
-- 확인: `"-".join(["1", "2", "3"])`은 `1-2-3`입니다.
+- `role`은 누가 한 말인지(`user`는 사용자, `assistant`는 AI), `content`는 말한 내용입니다.
+- 리스트 안의 딕셔너리는 `messages[0]["content"]`처럼 **번호 → 키** 순서로 꺼냅니다.
+- 확인: `messages = [{"role": "user", "content": "A"}]`에 `{"role": "assistant", "content": "B"}`를 `append`한 뒤 `messages[1]["content"]`는 `B`입니다.
 
-### 실습 6. 대화 기록 쌓기
+### 실습 6. 질문과 답변을 메시지로 쌓기
 
 ```python
-history = []
-history.append("사용자: 안녕")
-history.append("AI: 안녕하세요!")
-history.append("사용자: 비용이 궁금해요")
-history.append("AI: 비용은 Token으로 계산돼요.")
-print(len(history))
-for line in history:
-    print(line)
-print(history[-2:])
+messages = []
+question = "안녕"
+answer = "안녕하세요!"
+messages.append({"role": "user", "content": question})
+messages.append({"role": "assistant", "content": answer})
+question = "비용이 궁금해요"
+answer = "Token으로 계산돼요."
+messages.append({"role": "user", "content": question})
+messages.append({"role": "assistant", "content": answer})
+print(len(messages))
+for message in messages:
+    if message["role"] == "user":
+        print("사용자:", message["content"])
+    else:
+        print("AI:", message["content"])
+print(messages[-2:])
 ```
 
 ```text
@@ -163,19 +170,18 @@ print(history[-2:])
 사용자: 안녕
 AI: 안녕하세요!
 사용자: 비용이 궁금해요
-AI: 비용은 Token으로 계산돼요.
-['사용자: 비용이 궁금해요', 'AI: 비용은 Token으로 계산돼요.']
+AI: Token으로 계산돼요.
+[{'role': 'user', 'content': '비용이 궁금해요'}, {'role': 'assistant', 'content': 'Token으로 계산돼요.'}]
 ```
 
-- `history[-2:]`처럼 최근 기록만 꺼내는 방법은 대화가 길어질 때 쓰입니다. (브랜치 26)
-- 확인: `["a", "b", "c"]`에 `append("d")` 후 `history[-2:]`는 `['c', 'd']`입니다.
+- 확인: `user`, `assistant`, `user` 메시지가 담긴 리스트에서 `role`이 `"user"`인 것을 세면 `2`입니다.
 
-### 실습 7. app.py에 대화 기록 적용
+### 실습 7. app.py에 메시지 구조 적용
 
 `app.py` 전체 코드입니다.
 
 ```python
-# AI Chat Studio Python - 반복 대화 + 대화 기록 + 누적 비용 계산
+# AI Chat Studio Python - 반복 대화 + 메시지 구조 기록 + 누적 비용 계산
 
 print("AI Chat Studio Python에 오신 것을 환영합니다!")
 
@@ -189,10 +195,10 @@ print("대화를 끝내려면 '종료', 기록을 보려면 '기록'을 입력�
 input_price = 0.10
 output_price = 0.50
 
-# 반복 전에 누적용 변수와 기록용 리스트를 만듭니다.
+# 반복 전에 누적용 변수와 메시지 리스트를 만듭니다.
 chat_count = 0
 total_cost = 0
-history = []
+messages = []
 
 while True:
     # 1단계: 사용자의 질문을 받습니다.
@@ -203,12 +209,15 @@ while True:
     if question == "종료":
         break
 
-    # 기록 입력이면 지금까지의 대화를 보여 주고 이번 바퀴를 건너뜁니다.
+    # 기록 입력이면 지금까지의 메시지를 보여 주고 이번 바퀴를 건너뜁니다.
     if question == "기록":
         print("----- 대화 기록 -----")
-        for line in history:
-            print(line)
-        print(f"기록 개수: {len(history)}")
+        for message in messages:
+            if message["role"] == "user":
+                print("사용자:", message["content"])
+            else:
+                print("AI:", message["content"])
+        print(f"기록 개수: {len(messages)}")
         continue
 
     # 빈 입력이면 이번 바퀴만 건너뜁니다.
@@ -235,9 +244,9 @@ while True:
 
     print("[3] 받은 답변:", answer)
 
-    # 질문과 답변을 기록에 쌓습니다.
-    history.append("사용자: " + question)
-    history.append("AI: " + answer)
+    # 질문과 답변을 메시지 구조로 쌓습니다.
+    messages.append({"role": "user", "content": question})
+    messages.append({"role": "assistant", "content": answer})
 
     # 이번 대화의 비용을 계산합니다.
     input_tokens = len(question)
@@ -255,7 +264,7 @@ while True:
 print("\n----- 대화 종료 -----")
 print(name, "님, 안녕히 가세요!")
 print(f"총 대화 횟수: {chat_count}")
-print(f"저장된 기록 개수: {len(history)}")
+print(f"저장된 메시지 개수: {len(messages)}")
 print(f"총 누적 비용: ${total_cost:.8f}")
 ```
 
@@ -294,65 +303,66 @@ AI에게 물어볼 말을 입력하세요: 종료
 ----- 대화 종료 -----
 홍길동 님, 안녕히 가세요!
 총 대화 횟수: 2
-저장된 기록 개수: 4
+저장된 메시지 개수: 4
 총 누적 비용: $0.00002680
 ```
 
-- `history = []`는 `while` 위에서 한 번만 만듭니다. 안에 두면 매번 비워집니다.
-- 한 번의 대화마다 질문과 답변 2개가 쌓이므로, 저장된 기록 개수는 총 대화 횟수의 2배입니다.
-- `기록`은 `continue`로 건너뛰므로 대화 횟수와 비용에 포함되지 않습니다.
+- `message["role"] == "user"`가 `False`이면 `else:`가 실행되어 `AI:`가 붙어 출력됩니다.
+- `messages`는 이제 Claude API에 보내는 메시지 목록과 같은 모양입니다. (브랜치 16)
+- `messages = []`는 `while` 위에서 한 번만 만듭니다. 안에 두면 매번 비워집니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                                | 원인과 해결                                                     |
-| --------------------------------------------------- | --------------------------------------------------------------- |
-| `IndexError: list index out of range`               | 없는 번호를 꺼냈습니다. 번호는 0부터, 마지막은 `len - 1`입니다. |
-| `ValueError: list.remove(x): x not in list`         | 리스트에 없는 값을 지우려 했습니다.                             |
-| `TypeError: sequence item 0: expected str instance` | `join`할 리스트 안에 숫자가 있습니다.                           |
-| 기록이 항상 비어 있음                               | `history = []`가 `while` 안에 들어갔습니다.                     |
+| 증상                                       | 원인과 해결                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------ |
+| `KeyError: 'city'`                         | 없는 키를 꺼냈습니다. `get`을 쓰면 오류 없이 `None`이 나옵니다.          |
+| `NameError: name 'name'`                   | 키에 따옴표를 빼먹었습니다. `person["name"]`입니다.                      |
+| `TypeError: list indices must be integers` | 리스트에 키를 썼습니다. `messages[0]["content"]`처럼 번호를 먼저 씁니다. |
+| `ValueError: too many values to unpack`    | `for key, value in person:`에서 `.items()`를 빼먹었습니다.               |
+| 기록에서 모두 `AI:`로 나옴                 | `"user"` 철자나 `==` 비교가 틀렸습니다.                                  |
 
 ### 확인 문제
 
-**문제 1.** `fruits = ["사과", "바나나", "포도"]`일 때 `fruits[1]`과 `fruits[-1]`은 각각 무엇일까요?
+**문제 1.** `person = {"name": "홍길동", "age": 30}`일 때 `"홍길동" in person`은 `True`일까요, `False`일까요?
 
 <details>
 <summary>정답 보기</summary>
 
-`바나나`, `포도`
+`False`입니다. `in`은 키만 확인하고, `홍길동`은 값입니다.
 
 </details>
 
-**문제 2.** 슬라이싱 `[1:3]`에서 끝 번호 3은 포함될까요?
+**문제 2.** 없는 키를 오류 없이 꺼내려면 어떤 방법을 쓸까요?
 
 <details>
 <summary>정답 보기</summary>
 
-포함되지 않습니다. 1번, 2번 값만 꺼냅니다.
+`딕셔너리.get(키)` 또는 `딕셔너리.get(키, 기본값)`을 씁니다.
 
 </details>
 
-**문제 3.** `"사과 바나나 포도".split()`의 결과는 무엇일까요?
+**문제 3.** Claude API 메시지 하나의 구조에서 `role`과 `content`는 각각 무엇을 뜻할까요?
 
 <details>
 <summary>정답 보기</summary>
 
-`['사과', '바나나', '포도']`
+`role`은 누가 한 말인지(`user` 또는 `assistant`), `content`는 말한 내용입니다.
 
 </details>
 
-**문제 4.** 대화 기록 리스트(`history = []`)는 반복의 안과 밖 중 어디서 만들어야 할까요?
+**문제 4.** `messages = [{"role": "user", "content": "A"}]`일 때 `A`를 꺼내는 코드는 무엇일까요?
 
 <details>
 <summary>정답 보기</summary>
 
-밖(위)입니다. 안에서 만들면 매 바퀴 비워집니다.
+`messages[0]["content"]`
 
 </details>
 
 ### 핵심 정리
 
-- 리스트는 여러 값을 순서대로 담고, 번호(인덱스)는 0부터 시작합니다.
-- `append`로 추가하고, `리스트[번호] = 값`으로 수정하고, `remove`와 `pop`으로 삭제합니다.
-- `len`, `in`, `for`, 슬라이싱으로 개수 세기, 확인, 훑기, 일부 꺼내기를 합니다.
-- `split`은 문자열을 리스트로, `join`은 리스트를 문자열로 바꿉니다.
-- `app.py`는 이제 질문과 답변을 대화 기록 리스트에 쌓고, `기록`을 입력하면 보여 줍니다.
+- 딕셔너리는 `{키: 값}` 쌍이고, 키로 값을 꺼냅니다. 없는 키는 `KeyError`가 나므로 `get`이나 `in`으로 안전하게 다룹니다.
+- 키가 없으면 추가, 있으면 수정, `del`로 삭제합니다.
+- `items()`를 쓰면 키와 값을 한 번에 받아 반복할 수 있습니다.
+- Claude API의 메시지는 `{"role": ..., "content": ...}` 딕셔너리를 리스트에 담은 구조입니다.
+- `app.py`는 이제 대화 기록을 이 메시지 구조로 쌓고, `기록`을 입력하면 `role`에 따라 `사용자:`/`AI:`로 보여 줍니다.

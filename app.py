@@ -1,4 +1,4 @@
-# AI Chat Studio Python - 반복 대화 + 대화 기록 + 누적 비용 계산
+# AI Chat Studio Python - 반복 대화 + 메시지 구조 기록 + 누적 비용 계산
 
 print("AI Chat Studio Python에 오신 것을 환영합니다!")
 
@@ -12,10 +12,10 @@ print("대화를 끝내려면 '종료', 기록을 보려면 '기록'을 입력�
 input_price = 0.10
 output_price = 0.50
 
-# 반복 전에 누적용 변수와 기록용 리스트를 만듭니다.
+# 반복 전에 누적용 변수와 메시지 리스트를 만듭니다.
 chat_count = 0
 total_cost = 0
-history = []
+messages = []
 
 while True:
     # 1단계: 사용자의 질문을 받습니다.
@@ -26,12 +26,15 @@ while True:
     if question == "종료":
         break
 
-    # 기록 입력이면 지금까지의 대화를 보여 주고 이번 바퀴를 건너뜁니다.
+    # 기록 입력이면 지금까지의 메시지를 보여 주고 이번 바퀴를 건너뜁니다.
     if question == "기록":
         print("----- 대화 기록 -----")
-        for line in history:
-            print(line)
-        print(f"기록 개수: {len(history)}")
+        for message in messages:
+            if message["role"] == "user":
+                print("사용자:", message["content"])
+            else:
+                print("AI:", message["content"])
+        print(f"기록 개수: {len(messages)}")
         continue
 
     # 빈 입력이면 이번 바퀴만 건너뜁니다.
@@ -58,9 +61,9 @@ while True:
 
     print("[3] 받은 답변:", answer)
 
-    # 질문과 답변을 기록에 쌓습니다.
-    history.append("사용자: " + question)
-    history.append("AI: " + answer)
+    # 질문과 답변을 메시지 구조로 쌓습니다.
+    messages.append({"role": "user", "content": question})
+    messages.append({"role": "assistant", "content": answer})
 
     # 이번 대화의 비용을 계산합니다.
     input_tokens = len(question)
@@ -78,5 +81,5 @@ while True:
 print("\n----- 대화 종료 -----")
 print(name, "님, 안녕히 가세요!")
 print(f"총 대화 횟수: {chat_count}")
-print(f"저장된 기록 개수: {len(history)}")
+print(f"저장된 메시지 개수: {len(messages)}")
 print(f"총 누적 비용: ${total_cost:.8f}")
