@@ -58,12 +58,20 @@ def load_messages(filename="chat_history.json"):
     except json.JSONDecodeError:
         return []
 
-def ask_claude(client, messages):
-    response = client.messages.create(
-        model="claude-haiku-5-5",
-        max_tokens=1000,
-        messages=messages,
-    )
+def ask_claude(client, messages, system_prompt=""):
+    if system_prompt == "":
+        response = client.messages.create(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            messages=messages,
+        )
+    else:
+        response = client.messages.create(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            system=system_prompt,
+            messages=messages,
+        )
 
     # content에는 생각 블록 등이 섞일 수 있으므로 글(text) 블록만 이어 붙입니다.
     text = ""
@@ -72,3 +80,25 @@ def ask_claude(client, messages):
             text = text + block.text
 
     return text, response.usage.input_tokens, response.usage.output_tokens
+
+personas = {
+    "기본 챗봇": "",
+    "파이썬 선생님": """당신은 파이썬을 처음 배우는 초등학생을 가르치는 친절한 선생님입니다.
+규칙:
+1. 답은 최대 세 문장으로 합니다.
+2. 어려운 용어에는 일상 속 비유를 하나 들어 설명합니다.
+3. 마지막 문장은 학생에게 하는 질문으로 끝냅니다.""",
+    "영어 단어 선생님": """당신은 영어 단어 선생님입니다.
+사용자가 영어 단어를 말하면 아래 세 줄 형식으로만 답합니다.
+뜻: (한국어 뜻)
+예문: (영어 예문 한 개)
+번역: (예문의 한국어 번역)
+
+예시:
+사용자: apple
+답변:
+뜻: 사과
+예문: I eat an apple every morning.
+번역: 나는 매일 아침 사과를 먹는다.""",
+    "간결한 도우미": "당신은 간결한 도우미입니다. 모든 답은 두 문장 이내로, 핵심만 말합니다.",
+}

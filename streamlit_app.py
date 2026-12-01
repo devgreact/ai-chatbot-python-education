@@ -1,6 +1,6 @@
 import anthropic
 import streamlit as st
-from chatbot import add_message, calculate_cost, ask_claude
+from chatbot import add_message, calculate_cost, ask_claude, personas
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
 
@@ -21,6 +21,10 @@ if "total_input" not in st.session_state:
 if "total_output" not in st.session_state:
     st.session_state["total_output"] = 0
 
+with st.sidebar:
+    st.header("챗봇 성격")
+    persona_name = st.selectbox("성격을 고르세요", list(personas))
+
 prompt = st.chat_input("메시지를 입력하세요")
 
 if prompt:
@@ -31,11 +35,14 @@ if prompt:
     else:
         add_message(st.session_state["messages"], "user", question)
 
+        system_prompt = personas[persona_name]
         error_message = ""
 
         try:
             with st.spinner("Claude가 생각하는 중..."):
-                answer, in_tokens, out_tokens = ask_claude(client, st.session_state["messages"])
+                answer, in_tokens, out_tokens = ask_claude(
+                    client, st.session_state["messages"], system_prompt
+                )
         except anthropic.AuthenticationError:
             error_message = "키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요."
         except anthropic.NotFoundError:
