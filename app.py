@@ -1,39 +1,9 @@
-# AI Chat Studio Python - 규칙표 방식 챗봇
+# AI Chat Studio Python - 터미널 챗봇 (화면 담당)
 
-# ===== 답변 규칙표 (위에 적은 규칙이 먼저 적용됩니다) =====
-
-answer_rules = {
-    "안녕": "안녕하세요! 무엇을 도와드릴까요?",
-    "비용": "비용은 입력 Token과 출력 Token의 양으로 계산돼요.",
-    "가격": "비용은 입력 Token과 출력 Token의 양으로 계산돼요.",
-    "hello": "Hello! How can I help you?",
-    "토큰": "Token은 AI가 글을 나누는 작은 조각이에요.",
-}
-
-default_answer = "아직 잘 모르는 질문이에요. 곧 진짜 Claude와 연결될 예정입니다!"
+from chatbot import get_answer, calculate_cost, add_message
 
 
-# ===== 함수 모음 (함수는 사용하기 전에, 위쪽에 만듭니다) =====
-
-def get_answer(question):
-    # 원래는 Claude가 답변을 만듭니다. 지금은 규칙표에서 키워드를 찾아 고릅니다.
-    question_lower = question.lower()
-
-    for keyword, reply in answer_rules.items():
-        if keyword in question_lower:
-            return reply
-
-    return default_answer
-
-
-def calculate_cost(input_tokens, output_tokens, input_price=0.10, output_price=0.50):
-    # 예시 단가: 100만 Token당 달러 (실제 단가는 브랜치 15에서 다시 확인합니다)
-    return (input_tokens * input_price + output_tokens * output_price) / 1000000
-
-
-def add_message(messages, role, content):
-    messages.append({"role": role, "content": content})
-
+# ===== 화면에 보여 주는 함수 =====
 
 def show_messages(messages):
     for message in messages:
@@ -49,6 +19,7 @@ def show_help():
     print("기록   : 지금까지의 대화를 보여 줍니다.")
     print("최근   : 가장 최근 대화 한 쌍만 보여 줍니다.")
     print("초기화 : 대화 기록을 모두 지웁니다.")
+    print("계산   : Token 수를 입력해 예상 비용을 계산합니다.")
     print("종료   : 프로그램을 끝냅니다.")
 
 
@@ -106,6 +77,16 @@ while True:
         print("대화 기록을 모두 지웠습니다.")
         continue
 
+    # 계산 입력이면 Token 수를 직접 입력받아 예상 비용을 계산합니다.
+    if question == "계산":
+        try:
+            in_tokens = int(input("입력 Token 수: "))
+            out_tokens = int(input("출력 Token 수: "))
+            print(f"예상 비용: ${calculate_cost(in_tokens, out_tokens):.8f}")
+        except ValueError:
+            print("숫자로 입력해 주세요.")
+        continue
+    
     # 빈 입력이면 이번 바퀴만 건너뜁니다.
     if question == "":
         print("질문이 비어 있어요. 다시 입력해 주세요.")
@@ -116,11 +97,11 @@ while True:
     # 2단계: 원래는 여기서 Claude 서버로 질문을 보냅니다.
     print("[2] (가짜) Claude 서버로 보냅니다...")
 
-    # 3단계: 답변을 만듭니다.
+    # 3단계: 답변을 만듭니다. (chatbot.py의 함수)
     answer = get_answer(question)
     print("[3] 받은 답변:", answer)
 
-    # 질문과 답변을 메시지 구조로 쌓습니다.
+    # 질문과 답변을 메시지 구조로 쌓습니다. (chatbot.py의 함수)
     add_message(messages, "user", question)
     add_message(messages, "assistant", answer)
 

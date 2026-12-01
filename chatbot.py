@@ -1,0 +1,43 @@
+# AI Chat Studio Python - 챗봇 기능 모음 (모듈)
+
+from datetime import datetime
+
+
+# ===== 답변 규칙표 (위에 적은 규칙이 먼저 적용됩니다) =====
+
+answer_rules = {
+    "안녕": "안녕하세요! 무엇을 도와드릴까요?",
+    "비용": "비용은 입력 Token과 출력 Token의 양으로 계산돼요.",
+    "가격": "비용은 입력 Token과 출력 Token의 양으로 계산돼요.",
+    "hello": "Hello! How can I help you?",
+    "토큰": "Token은 AI가 글을 나누는 작은 조각이에요.",
+}
+
+default_answer = "아직 잘 모르는 질문이에요. 곧 진짜 Claude와 연결될 예정입니다!"
+
+
+# ===== 함수 모음 =====
+
+def get_answer(question):
+    # 원래는 Claude가 답변을 만듭니다. 지금은 규칙표에서 키워드를 찾아 고릅니다.
+    question_lower = question.lower()
+
+    for keyword, reply in answer_rules.items():
+        if keyword in question_lower:
+            return reply
+
+    return default_answer
+
+
+def calculate_cost(input_tokens, output_tokens, input_price=0.10, output_price=0.50):
+    # 예시 단가: 100만 Token당 달러 (실제 단가는 브랜치 15에서 다시 확인합니다)
+    return (input_tokens * input_price + output_tokens * output_price) / 1000000
+
+
+def add_message(messages, role, content):
+    messages.append({"role": role, "content": content})
+
+
+def get_now_text():
+    now = datetime.now()
+    return now.strftime("%Y/%m/%d %H:%M")
