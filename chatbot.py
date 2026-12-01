@@ -30,7 +30,7 @@ def get_answer(question):
 
 
 def calculate_cost(input_tokens, output_tokens, input_price=0.10, output_price=0.50):
-    # 예시 단가: 100만 Token당 달러 (실제 단가는 브랜치 15에서 다시 확인합니다)
+        # 단가: 100만 Token당 달러. Claude Haiku 5.5의 입력 100,000 Token 이하 구간 기준 (공식 가격 문서에서 확인)
     return (input_tokens * input_price + output_tokens * output_price) / 1000000
 
 
