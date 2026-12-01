@@ -1,6 +1,7 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
 import json
 from datetime import datetime
+import anthropic
 
 
 # ===== 답변 규칙표 (위에 적은 규칙이 먼저 적용됩니다) =====
@@ -56,3 +57,18 @@ def load_messages(filename="chat_history.json"):
         return []
     except json.JSONDecodeError:
         return []
+
+def ask_claude(client, messages):
+    response = client.messages.create(
+        model="claude-haiku-5-5",
+        max_tokens=1000,
+        messages=messages,
+    )
+
+    # content에는 생각 블록 등이 섞일 수 있으므로 글(text) 블록만 이어 붙입니다.
+    text = ""
+    for block in response.content:
+        if block.type == "text":
+            text = text + block.text
+
+    return text, response.usage.input_tokens, response.usage.output_tokens

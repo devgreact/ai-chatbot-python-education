@@ -1,16 +1,25 @@
+import anthropic
 import streamlit as st
-from chatbot import get_answer, add_message, calculate_cost
+from chatbot import add_message, calculate_cost, ask_claude
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
 
+client = anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
+
 st.title("AI Chat Studio Python")
-st.caption("규칙표로 답하는 연습용 챗봇입니다. 곧 진짜 Claude와 연결됩니다.")
+st.caption("Claude와 대화하는 챗봇입니다.")
 
 if "messages" not in st.session_state:
     st.session_state["messages"] = []
 
 if "total_cost" not in st.session_state:
     st.session_state["total_cost"] = 0
+
+if "total_input" not in st.session_state:
+    st.session_state["total_input"] = 0
+
+if "total_output" not in st.session_state:
+    st.session_state["total_output"] = 0
 
 prompt = st.chat_input("메시지를 입력하세요")
 
@@ -20,12 +29,33 @@ if prompt:
     if question == "":
         st.write("질문이 비어 있어요. 다시 입력해 주세요.")
     else:
-        answer = get_answer(question)
-        cost = calculate_cost(len(question), len(answer))
-
         add_message(st.session_state["messages"], "user", question)
-        add_message(st.session_state["messages"], "assistant", answer)
-        st.session_state["total_cost"] = st.session_state["total_cost"] + cost
+
+        error_message = ""
+
+        try:
+            with st.spinner("Claude가 생각하는 중..."):
+                answer, in_tokens, out_tokens = ask_claude(client, st.session_state["messages"])
+        except anthropic.AuthenticationError:
+            error_message = "키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요."
+        except anthropic.NotFoundError:
+            error_message = "모델 이름을 찾을 수 없어요. 모델 이름을 확인해 주세요."
+        except anthropic.BadRequestError as e:
+            error_message = f"요청이 잘못되었거나 사용 한도에 도달했어요. ({e.message})"
+        except anthropic.APIConnectionError:
+            error_message = "서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
+        except anthropic.APIStatusError as e:
+            error_message = f"API 오류가 발생했어요. 상태 코드: {e.status_code}"
+
+        if error_message != "":
+            st.session_state["messages"].pop()
+            st.error(error_message + " 방금 질문은 취소되었습니다.")
+        else:
+            add_message(st.session_state["messages"], "assistant", answer)
+            cost = calculate_cost(in_tokens, out_tokens)
+            st.session_state["total_cost"] = st.session_state["total_cost"] + cost
+            st.session_state["total_input"] = st.session_state["total_input"] + in_tokens
+            st.session_state["total_output"] = st.session_state["total_output"] + out_tokens
 
 with st.sidebar:
     st.header("대화 정보")
@@ -33,7 +63,11 @@ with st.sidebar:
     if st.button("대화 기록 지우기"):
         st.session_state["messages"] = []
         st.session_state["total_cost"] = 0
+        st.session_state["total_input"] = 0
+        st.session_state["total_output"] = 0
 
+    st.write(f"누적 입력 Token: {st.session_state['total_input']}")
+    st.write(f"누적 출력 Token: {st.session_state['total_output']}")
     st.caption("새로고침(F5)하면 대화가 사라집니다.")
 
 col1, col2 = st.columns(2)
