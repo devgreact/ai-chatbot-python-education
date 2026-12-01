@@ -1,7 +1,13 @@
 import streamlit as st
-from chatbot import get_answer, calculate_cost
+from chatbot import get_answer, add_message, calculate_cost
 
 st.title("AI Chat Studio Python")
+
+if "messages" not in st.session_state:
+    st.session_state["messages"] = []
+
+if "total_cost" not in st.session_state:
+    st.session_state["total_cost"] = 0
 
 question = st.text_input("AI에게 물어볼 말을 입력하세요")
 
@@ -14,24 +20,27 @@ if st.button("보내기"):
         answer = get_answer(question)
         cost = calculate_cost(len(question), len(answer))
 
-        st.write("사용자:", question)
-        st.write("AI:", answer)
+        add_message(st.session_state["messages"], "user", question)
+        add_message(st.session_state["messages"], "assistant", answer)
+        st.session_state["total_cost"] = st.session_state["total_cost"] + cost
+
         st.write(f"이번 비용: ${cost:.8f}")
 
+if st.button("대화 기록 지우기"):
+    st.session_state["messages"] = []
+    st.session_state["total_cost"] = 0
+    st.write("대화 기록을 모두 지웠습니다.")
+
 st.divider()
-st.subheader("예상 비용 계산기")
+st.subheader("대화 기록")
+st.write("메시지 개수:", len(st.session_state["messages"]))
+st.write(f"누적 비용: ${st.session_state['total_cost']:.8f}")
 
-prices = {
-    "예시 모델 A": {"input": 0.10, "output": 0.50},
-    "예시 모델 B": {"input": 1.00, "output": 5.00},
-}
-
-model_name = st.selectbox("모델을 고르세요", list(prices.keys()))
-in_tokens = st.slider("입력 Token 수", 0, 10000, 1000)
-out_tokens = st.slider("출력 Token 수", 0, 10000, 1000)
-
-price = prices[model_name]
-calc_cost = calculate_cost(in_tokens, out_tokens, price["input"], price["output"])
-
-st.write("선택한 모델:", model_name)
-st.write(f"예상 비용: ${calc_cost:.8f}")
+if len(st.session_state["messages"]) == 0:
+    st.write("아직 대화가 없어요. 위에서 질문을 보내 보세요.")
+else:
+    for message in st.session_state["messages"]:
+        if message["role"] == "user":
+            st.write("사용자:", message["content"])
+        else:
+            st.write("AI:", message["content"])
