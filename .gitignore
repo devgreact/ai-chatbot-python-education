@@ -13,3 +13,7 @@ __pycache__/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 실습용 파일과 대화 기록 (개인 정보가 들어갈 수 있어 Git에 올리지 않습니다)
+memo.txt
+chat_history.json

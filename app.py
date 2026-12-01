@@ -1,7 +1,6 @@
 # AI Chat Studio Python - 터미널 챗봇 (화면 담당)
 
-from chatbot import get_answer, calculate_cost, add_message
-
+from chatbot import get_answer, calculate_cost, add_message, save_messages, load_messages
 
 # ===== 화면에 보여 주는 함수 =====
 
@@ -42,7 +41,12 @@ print("사용 방법을 보려면 '도움말'을 입력하세요.")
 # 반복 전에 누적용 변수와 메시지 리스트를 만듭니다.
 chat_count = 0
 total_cost = 0
-messages = []
+messages = load_messages()
+
+if len(messages) > 0:
+    print(f"이전 대화 기록 {len(messages)}개를 불러왔어요.")
+
+save_messages(messages)
 
 while True:
     # 1단계: 사용자의 질문을 받습니다.
@@ -74,6 +78,7 @@ while True:
     # 초기화 입력이면 대화 기록을 비우고 이번 바퀴를 건너뜁니다.
     if question == "초기화":
         messages = []
+        save_messages(messages)
         print("대화 기록을 모두 지웠습니다.")
         continue
 
@@ -86,7 +91,7 @@ while True:
         except ValueError:
             print("숫자로 입력해 주세요.")
         continue
-    
+
     # 빈 입력이면 이번 바퀴만 건너뜁니다.
     if question == "":
         print("질문이 비어 있어요. 다시 입력해 주세요.")
@@ -104,6 +109,7 @@ while True:
     # 질문과 답변을 메시지 구조로 쌓습니다. (chatbot.py의 함수)
     add_message(messages, "user", question)
     add_message(messages, "assistant", answer)
+    save_messages(messages)
 
     # 교육용 가정: 글자 수 = Token 수 (실제 Token 수와는 다를 수 있습니다)
     cost = calculate_cost(len(question), len(answer))

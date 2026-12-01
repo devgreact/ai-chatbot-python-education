@@ -1,5 +1,5 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
-
+import json
 from datetime import datetime
 
 
@@ -41,3 +41,18 @@ def add_message(messages, role, content):
 def get_now_text():
     now = datetime.now()
     return now.strftime("%Y/%m/%d %H:%M")
+
+def save_messages(messages, filename="chat_history.json"):
+    with open(filename, "w", encoding="utf-8") as file:
+        json.dump(messages, file, ensure_ascii=False, indent=2)
+
+
+def load_messages(filename="chat_history.json"):
+    # 파일이 없거나 내용이 올바른 JSON이 아니면 빈 기록으로 시작합니다.
+    try:
+        with open(filename, "r", encoding="utf-8") as file:
+            return json.load(file)
+    except FileNotFoundError:
+        return []
+    except json.JSONDecodeError:
+        return []
