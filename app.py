@@ -19,7 +19,23 @@ print("[1] 프로그램이 질문을 받았습니다:", question)
 print("[2] (가짜) Claude 서버로 보냅니다...")
 
 # 3단계: 원래는 Claude가 만든 답변을 받습니다. 지금은 미리 적어 둔 글을 씁니다.
-answer = "저는 아직 진짜 AI가 아니에요. 곧 Claude와 연결될 예정입니다!"
+# answer = "저는 아직 진짜 AI가 아니에요. 곧 Claude와 연결될 예정입니다!"
+# print("[3] 받은 답변:", answer)
+
+# 3단계: 원래는 Claude가 답변을 만듭니다. 지금은 질문 속 단어를 보고 답변을 고릅니다.
+question_lower = question.lower()  # 영어 대소문자를 맞추기 위해 소문자로 바꿉니다.
+
+if question == "":
+    answer = "질문이 비어 있어요. 다시 입력해주세요."
+elif "안녕" in question:
+    answer = "안녕하세요. 무엇을 도와드릴까요?"
+elif "비용" in question:
+    answer = "비용은 입력 Token 과 출력 Token의 양으로 계산되요."
+elif "hello" in question_lower:
+    answer = "Hello! How can I help you?"
+else:
+    answer = "아직 잘 모르는 질문이에요. 곧 진짜 Claude와 연결될 예정입니다."
+
 print("[3] 받은 답변:", answer)
 
 # ----- 예상 비용 계산 -----
