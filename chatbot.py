@@ -102,3 +102,23 @@ personas = {
 번역: 나는 매일 아침 사과를 먹는다.""",
     "간결한 도우미": "당신은 간결한 도우미입니다. 모든 답은 두 문장 이내로, 핵심만 말합니다.",
 }
+
+def build_system_prompt(base_prompt, user_name="", reference=""):
+    parts = []
+
+    if base_prompt != "":
+        parts.append(base_prompt)
+
+    parts.append("현재 시각: " + get_now_text())
+
+    if user_name != "":
+        parts.append("사용자 이름: " + user_name)
+
+    if reference != "":
+        parts.append(
+            "[자료]\n"
+            + reference
+            + '\n(자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.)'
+        )
+
+    return "\n\n".join(parts)

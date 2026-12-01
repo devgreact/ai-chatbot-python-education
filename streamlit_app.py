@@ -1,6 +1,6 @@
 import anthropic
 import streamlit as st
-from chatbot import add_message, calculate_cost, ask_claude, personas
+from chatbot import add_message, calculate_cost, ask_claude, personas, build_system_prompt
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
 
@@ -25,6 +25,14 @@ with st.sidebar:
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
 
+    st.header("내 정보와 자료")
+    user_name = st.text_input("내 이름 (선택)")
+    reference = st.text_area("참고 자료 (선택)", height=150)
+    st.caption(f"자료 글자 수: {len(reference)}")
+
+    if len(reference) > 3000:
+        st.warning("자료가 길면 질문할 때마다 비용이 커져요. 꼭 필요한 내용만 남겨 주세요.")
+
 prompt = st.chat_input("메시지를 입력하세요")
 
 if prompt:
@@ -35,7 +43,9 @@ if prompt:
     else:
         add_message(st.session_state["messages"], "user", question)
 
-        system_prompt = personas[persona_name]
+        system_prompt = build_system_prompt(
+            personas[persona_name], user_name.strip(), reference.strip()
+        )
         error_message = ""
 
         try:

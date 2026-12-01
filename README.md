@@ -1,173 +1,121 @@
-## 18. Prompt Engineering
+## 19. Context Engineering
 
-> 브랜치: `18` / 학습 시간: 3시간
+> 브랜치: `19` / 학습 시간: 2.5시간
 
 ### 목표
 
-- 같은 주제라도 **지시문(프롬프트)을 어떻게 쓰느냐**에 따라 답의 길이, 내용, 비용이 달라지는 것을 실험으로 확인합니다.
-- 항상 적용되는 역할과 규칙을 주는 **`system` 프롬프트**를 API에 넣는 방법을 익힙니다.
-- system 프롬프트의 구성 요소(역할, 대상, 규칙, 형식)와 **예시(few-shot)** 의 효과를 비교합니다.
-- 웹 챗봇에서 **성격(system 프롬프트)을 골라** 대화할 수 있게 합니다.
+- 컨텍스트(Claude가 한 번 답할 때 눈앞에 놓고 보는 모든 재료)가 무엇으로 이루어지는지 이해합니다.
+- Claude가 **스스로 알 수 없는 정보**(현재 시각, 사용자 이름, 우리 자료)를 우리가 컨텍스트에 넣어 주는 방법을 익힙니다.
+- "자료에 없으면 모른다고 답하라"는 규칙이 왜 필요한지 실험합니다.
+- 컨텍스트에 넣는 자료가 길어질수록 **입력 Token과 비용이 얼마나 늘어나는지** 숫자로 확인합니다.
+- 재료들을 하나의 `system` 글로 조립하는 함수를 만들고 웹 챗봇에 연결합니다.
 
 ### 핵심 개념
 
-| 개념                           | 설명                                                                                                                               |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 프롬프트(prompt)               | Claude에게 주는 지시문입니다. 지금까지는 `user` 메시지의 `content`였습니다.                                                        |
-| 구체적인 지시                  | 대상, 길이, 방식을 적어 주면 Claude가 추측하지 않고 원하는 답에 가깝게 씁니다.                                                     |
-| `system` 프롬프트              | 대화 내내 적용되는 역할과 규칙입니다. `messages` 안이 아니라 `client.messages.create(...)`의 **별도 인자** `system=`으로 보냅니다. |
-| system의 구성 요소             | 역할(누구인가), 대상(누구에게 말하는가), 규칙(길이, 비유 등), 형식(출력 모양)을 담습니다.                                          |
-| 예시(few-shot)                 | 규칙과 함께 "사용자 입력 → 원하는 답" 예시를 보여 주는 방식입니다. 형식뿐 아니라 얼마나 자세히 쓸지의 기준도 알려 줍니다.          |
-| system도 매번 청구             | `system`은 호출할 때마다 입력 Token으로 청구됩니다. 길어질수록 입력 비용이 늘어납니다.                                             |
-| 함수 인자 기본값               | `def ask_claude(client, messages, system_prompt="")`처럼 기본값을 주면, 인자를 안 넘긴 기존 호출도 그대로 동작합니다.              |
-| 여러 줄 글 `"""..."""`         | 따옴표 세 개로 감싸면 줄바꿈이 그대로 들어간 글이 됩니다.                                                                          |
-| `st.selectbox("라벨", 선택지)` | 드롭다운 목록을 그리고 **고른 값**을 돌려줍니다.                                                                                   |
-| 이중 반복                      | `for` 안에 `for`를 넣어 조합을 모두 실험합니다.                                                                                    |
+| 개념                             | 설명                                                                                                                             |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 컨텍스트(context)                | 한 번의 호출에서 Claude가 보는 전체 재료입니다. `system` 프롬프트, 지난 대화(`messages`), 지금 질문이 모두 포함됩니다.           |
+| Context Engineering              | 컨텍스트에 **무엇을 넣고, 무엇을 빼고, 어떻게 배치할지** 설계하는 일입니다.                                                      |
+| 스스로 알 수 없는 정보           | Claude에게는 실시간 시계가 없고, 사용자가 누구인지, 우리 회사·학원 자료가 무엇인지도 모릅니다. 우리 프로그램이 넣어 줘야 합니다. |
+| 자료 넣기                        | 자료를 `system`에 붙여 넣으면 그것을 보고 답할 수 있습니다. 자료가 짧을 때만 쓰는 방법입니다.                                    |
+| "모르면 모른다고" 규칙           | 규칙이 없으면 자료에 없는 내용을 지어낼 위험이 있고 답이 일정하지 않습니다. 규칙을 명시하고 여러 번 확인합니다.                  |
+| 입력 Token 비용                  | 자료와 `system`은 질문할 때마다 통째로 다시 전송되어 입력 Token으로 청구됩니다.                                                  |
+| `build_system_prompt`            | 성격, 현재 시각, 사용자 이름, 자료를 하나의 `system` 글로 조립하는 함수입니다. 비어 있는 재료는 뺍니다.                          |
+| `"\n\n".join(리스트)`            | 리스트의 글들을 빈 줄 하나(`\n\n`)로 이어 붙여 하나의 글로 만듭니다. `\n`은 줄바꿈 기호입니다.                                   |
+| `"글" * 횟수`                    | 글에 정수를 곱하면 그만큼 반복됩니다. 예: `"가나" * 3`은 `"가나가나가나"`입니다.                                                 |
+| `st.text_input` / `st.text_area` | 한 줄 / 여러 줄 입력칸을 그리고 **입력된 글**을 돌려줍니다. 비어 있으면 `""`입니다.                                              |
+| `st.warning`                     | 노란 경고 상자를 그립니다.                                                                                                       |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 18
+git switch -c 19
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 17
+On branch 18
 nothing to commit, working tree clean
-Switched to a new branch '18'
+Switched to a new branch '19'
   01
   ...
-  17
-* 18
+  18
+* 19
   main
 ```
 
-### 실습 2. 지시문에 따라 달라지는 답과 비용
+### 실습 2. Claude가 모르는 정보: 현재 시각 넣어 주기
 
-프로젝트 최상위 폴더에 `prompt_test.py`를 만듭니다. 같은 주제를 막연하게, 그리고 구체적으로 물어 비교합니다.
+먼저 `get_now_text()`(브랜치 11)가 돌려주는 모양을 확인합니다.
+
+```bash
+python -c "from chatbot import get_now_text; print(get_now_text())"
+```
+
+```text
+2026-12-01 14:30:05
+```
+
+(시각은 지금 시각입니다.) 프로젝트 최상위 폴더에 `context_test.py`를 만듭니다.
 
 ```python
-# 프롬프트에 따라 답이 달라지는 것 확인 (터미널 실습)
+# 컨텍스트에 날짜를 넣었을 때 달라지는 답 (터미널 실습)
 
 import tomllib
 import anthropic
-from chatbot import add_message, ask_claude
+from chatbot import add_message, ask_claude, get_now_text
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
 client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
 
-prompts = [
-    "파이썬 리스트에 대해 알려줘.",
-    "파이썬 리스트를 초등학생도 이해할 수 있게, 비유를 하나 들어서 두 문장으로 설명해 줘.",
-]
+question = "오늘 날짜가 며칠이야? 날짜만 한 줄로 답해 줘."
 
-for prompt in prompts:
+system_prompts = ["", "현재 시각은 " + get_now_text() + "입니다."]
+labels = ["컨텍스트 없음", "시각을 넣어 줌"]
+
+for index in range(len(system_prompts)):
     messages = []
-    add_message(messages, "user", prompt)
+    add_message(messages, "user", question)
 
-    answer, in_tokens, out_tokens = ask_claude(client, messages)
+    answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompts[index])
 
     print("\n----------------------------------------")
-    print("질문:", prompt)
+    print(f"[{labels[index]}] 질문: {question}")
     print("답변:", answer)
     print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
 ```
 
 ```bash
-python prompt_test.py
+python context_test.py
 ```
 
-실행 결과(답변 내용은 실행마다 다릅니다):
+예상 결과(답은 실행마다 다릅니다):
 
 ```text
 ----------------------------------------
-질문: 파이썬 리스트에 대해 알려줘.
-답변: (제목과 표가 섞인 긴 설명 ... 표 중간에서 끊김)
-입력 26 Token, 출력 1000 Token
+[컨텍스트 없음] 질문: 오늘 날짜가 며칠이야? 날짜만 한 줄로 답해 줘.
+답변: (날짜를 알 수 없다고 하거나, 맞지 않을 수 있는 날짜)
+입력 NN Token, 출력 NN Token
 
 ----------------------------------------
-질문: 파이썬 리스트를 초등학생도 이해할 수 있게, 비유를 하나 들어서 두 문장으로 설명해 줘.
-답변: 파이썬 리스트는 번호가 붙은 사물함이 나란히 늘어선 복도와 같아요. 각 사물함에 물건을 넣어두고 0번, 1번, 2번처럼 번호로 꺼내 쓸 수 있고, 필요하면 사물함을 더 붙이거나 물건을 바꿔 넣을 수도 있어요.
-입력 59 Token, 출력 131 Token
+[시각을 넣어 줌] 질문: 오늘 날짜가 며칠이야? 날짜만 한 줄로 답해 줘.
+답변: (system에 넣어 준 날짜)
+입력 NN Token, 출력 NN Token
 ```
 
-|            | 막연한 질문   | 구체적인 질문 |
-| ---------- | ------------- | ------------- |
-| 입력 Token | 26            | 59            |
-| 출력 Token | **1000**      | 131           |
-| 비용       | `$0.00050260` | `$0.00007140` |
+Claude는 실시간 시계가 없으므로 오늘 날짜는 우리가 `system`에 넣어 줘야 정확합니다.
 
-- 첫 답의 출력이 `1000`인 것은 `max_tokens=1000`에 **닿아서 중간에 잘렸다**는 뜻입니다.
-- 비용은 약 7배 차이입니다. `(26 × 0.10 + 1000 × 0.50) ÷ 1,000,000 = $0.0005026`, `(59 × 0.10 + 131 × 0.50) ÷ 1,000,000 = $0.0000714`입니다.
-- 막연하게 물으면 Claude가 대상, 길이, 형식을 **추측**해서 길게 씁니다. 입력이 조금 늘어도 출력 단가가 입력의 5배라서 출력을 줄이는 쪽이 이득입니다.
+### 실습 3. 자료를 컨텍스트에 넣고 답하게 하기
 
-### 질문과 답변
-
-**Q. 지금 전체 과정이 어떻게 되는지 보여 주세요.**
-
-전체는 51개 브랜치입니다. 구간별로 정리하면 다음과 같습니다.
-
-| 구간               | 브랜치 | 내용                                                                                                                           |
-| ------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| 파이썬 기초        | 01~11  | 환경, AI 기초 + Git, 변수·문자열·숫자, 조건문, 반복문, 리스트, 딕셔너리, 함수, 터미널 모의 챗봇, 모듈·예외처리, JSON·파일 저장 |
-| Streamlit 화면     | 12~14  | Streamlit 시작, Session State, 채팅 화면                                                                                       |
-| Claude 연결        | 15~19  | API Key + 첫 호출, 메시지 구조 + Token·비용, Claude를 화면에 연결, Prompt Engineering, Context Engineering                     |
-| 스트리밍·LangChain | 20~24  | Generator/yield, write_stream, LangChain 시작, PromptTemplate/OutputParser/LCEL, LangChain stream + 배포 리허설                |
-| 기억·저장(DB)      | 25~30  | Memory 원리, 기록 제한·새 대화, DB + Supabase 테이블, SQL 기초, Python SDK 저장·조회·삭제, 로그인·RLS                          |
-| 구조화·도구        | 31~34  | Structured Output, Generative UI, Tool Calling, 여러 도구·오류 처리                                                            |
-| RAG                | 35~39  | RAG 개념 + 문서 로드·분할, Embedding + pgvector, 유사도 검색·답변, 출처·검색 실패, Multimodal(선택)                            |
-| 워크플로·에이전트  | 40~43  | Workflow + LangGraph, 분기·반복, AI Agent, Sub-Agent                                                                           |
-| 품질·확장          | 44~46  | LangSmith, Evaluation·Guardrails, MCP(시연)                                                                                    |
-| 최종 프로젝트      | 47~51  | 기획, 구현 I·II, 점검·시연 준비, 배포·시연                                                                                     |
-
-### 실습 3. `ask_claude`에 `system_prompt` 추가
-
-`chatbot.py`에서 기존 `ask_claude` 함수 전체를 아래 함수로 바꿉니다. `system_prompt`가 비어 있으면(`""`) `system`을 보내지 않으므로 기존 호출은 그대로 동작합니다.
+프로젝트 최상위 폴더에 `context_docs.py`를 만듭니다. (자료는 실습용으로 지어낸 가상의 학원 안내입니다.)
 
 ```python
-def ask_claude(client, messages, system_prompt=""):
-    if system_prompt == "":
-        response = client.messages.create(
-            model="claude-haiku-5-5",
-            max_tokens=1000,
-            messages=messages,
-        )
-    else:
-        response = client.messages.create(
-            model="claude-haiku-5-5",
-            max_tokens=1000,
-            system=system_prompt,
-            messages=messages,
-        )
-
-    # content에는 생각 블록 등이 섞일 수 있으므로 글(text) 블록만 이어 붙입니다.
-    text = ""
-    for block in response.content:
-        if block.type == "text":
-            text = text + block.text
-
-    return text, response.usage.input_tokens, response.usage.output_tokens
-```
-
-```bash
-python -c "from chatbot import ask_claude; print(ask_claude)"
-```
-
-```text
-<function ask_claude at 0x000001A2B3C4D5E0>
-```
-
-### 실습 4. system 프롬프트 있음/없음 비교
-
-`prompt_test.py`를 아래 코드로 바꿉니다. 같은 질문을 `system` 없이, 그리고 선생님 역할의 `system`을 주고 보냅니다.
-
-```python
-# system 프롬프트에 따라 답이 달라지는 것 확인 (터미널 실습)
+# 자료를 컨텍스트에 넣고 답하게 하기 (터미널 실습)
 
 import tomllib
 import anthropic
@@ -178,60 +126,71 @@ with open(".streamlit/secrets.toml", "rb") as file:
 
 client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
 
-teacher_prompt = """당신은 파이썬을 처음 배우는 초등학생을 가르치는 친절한 선생님입니다.
+document = """그린 코딩 학원 안내
+- 수업 시간: 평일 저녁 7시부터 9시 30분까지
+- 휴무일: 일요일과 공휴일
+- 수강료: 한 달에 20만 원
+- 주차: 건물 주차장은 없고, 근처 공영주차장을 이용합니다."""
+
+system_prompt = """당신은 그린 코딩 학원의 안내 도우미입니다.
 규칙:
-1. 답은 최대 세 문장으로 합니다.
-2. 어려운 용어에는 일상 속 비유를 하나 들어 설명합니다.
-3. 마지막 문장은 학생에게 하는 질문으로 끝냅니다."""
+1. 아래 [자료]에 있는 내용만 근거로 답합니다.
+2. 자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.
+3. 답은 한두 문장으로 합니다.
 
-system_prompts = ["", teacher_prompt]
-question = "리스트가 뭐야?"
+[자료]
+""" + document
 
-for system_prompt in system_prompts:
+questions = [
+    "일요일에도 수업해요?",
+    "수강료가 얼마예요?",
+    "환불 규정이 어떻게 돼요?",
+]
+
+for question in questions:
     messages = []
     add_message(messages, "user", question)
 
     answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompt)
 
-    if system_prompt == "":
-        label = "system 없음"
-    else:
-        label = "system 있음"
-
     print("\n----------------------------------------")
-    print(f"[{label}] 질문: {question}")
+    print("질문:", question)
     print("답변:", answer)
     print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
 ```
 
 ```bash
-python prompt_test.py
+python context_docs.py
 ```
 
-예상 결과(답변은 실행마다 다릅니다):
+예상 결과(답은 실행마다 다릅니다):
 
 ```text
 ----------------------------------------
-[system 없음] 질문: 리스트가 뭐야?
-답변: (무슨 리스트인지 되묻거나 여러 뜻을 길게 설명)
-입력 NN Token, 출력 NNN Token
+질문: 일요일에도 수업해요?
+답변: (일요일은 휴무라는 내용)
+입력 NNN Token, 출력 NN Token
 
 ----------------------------------------
-[system 있음] 질문: 리스트가 뭐야?
-답변: (비유가 있는 세 문장 이내의 설명, 마지막은 질문)
-입력 NN Token, 출력 NN Token
+질문: 수강료가 얼마예요?
+답변: (한 달에 20만 원이라는 내용)
+입력 NNN Token, 출력 NN Token
+
+----------------------------------------
+질문: 환불 규정이 어떻게 돼요?
+답변: 자료에 없어서 알 수 없어요.
+입력 NNN Token, 출력 NN Token
 ```
 
-- `리스트`만으로는 무슨 리스트인지 모호합니다. `system`이 없으면 되묻거나 여러 뜻을 설명할 수 있습니다.
-- `system`으로 "파이썬을 가르치는 선생님"이라는 맥락과 규칙(세 문장 이내, 비유, 질문으로 끝)을 주면 그에 맞게 답합니다.
-- `system`이 있는 쪽은 입력 Token이 글자 수만큼 늘어납니다. `system`도 매 호출마다 입력으로 청구됩니다.
+- 1·2번은 자료대로 답하고, 3번은 자료에 없으므로 지어내지 않고 모른다고 답해야 합니다.
+- 글과 글은 `+`로 이어 붙일 수 있습니다. 자료는 질문마다 입력으로 청구되므로, 이 방식은 자료가 짧을 때만 씁니다. 자료가 많을 때의 방법(RAG)은 브랜치 35 이후에 배웁니다.
 
-### 실습 5. 규칙만 vs 규칙 + 예시
+### 실습 4. 규칙이 있을 때와 없을 때
 
-프로젝트 최상위 폴더에 `prompt_examples.py`를 만듭니다. 영어 단어 하나를 말하면 `뜻 / 예문 / 번역` 세 줄로 답하게 하되, 규칙만 쓴 경우와 예시를 함께 보여 준 경우를 비교합니다.
+프로젝트 최상위 폴더에 `context_rules.py`를 만듭니다. 자료에 없는 질문 두 개를 규칙 없는 `system`과 규칙 있는 `system`에 각각 보냅니다.
 
 ```python
-# 규칙만 vs 규칙 + 예시 비교 (터미널 실습)
+# 규칙이 있을 때와 없을 때 비교 (터미널 실습)
 
 import tomllib
 import anthropic
@@ -242,133 +201,211 @@ with open(".streamlit/secrets.toml", "rb") as file:
 
 client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
 
-rule_only = """당신은 영어 단어 선생님입니다.
-사용자가 영어 단어를 말하면 아래 세 줄 형식으로만 답합니다.
-뜻: (한국어 뜻)
-예문: (영어 예문 한 개)
-번역: (예문의 한국어 번역)"""
+document = """그린 코딩 학원 안내
+- 수업 시간: 평일 저녁 7시부터 9시 30분까지
+- 휴무일: 일요일과 공휴일
+- 수강료: 한 달에 20만 원
+- 주차: 건물 주차장은 없고, 근처 공영주차장을 이용합니다."""
 
-rule_with_example = """당신은 영어 단어 선생님입니다.
-사용자가 영어 단어를 말하면 아래 세 줄 형식으로만 답합니다.
-뜻: (한국어 뜻)
-예문: (영어 예문 한 개)
-번역: (예문의 한국어 번역)
+without_rule = """당신은 그린 코딩 학원의 안내 도우미입니다.
+아래 [자료]를 보고 학원 질문에 답합니다. 답은 한두 문장으로 합니다.
 
-예시:
-사용자: apple
-답변:
-뜻: 사과
-예문: I eat an apple every morning.
-번역: 나는 매일 아침 사과를 먹는다."""
+[자료]
+""" + document
 
-system_prompts = [rule_only, rule_with_example]
-labels = ["규칙만", "규칙 + 예시"]
-words = ["library", "borrow"]
+with_rule = """당신은 그린 코딩 학원의 안내 도우미입니다.
+규칙:
+1. 아래 [자료]에 있는 내용만 근거로 답합니다.
+2. 자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.
+3. 답은 한두 문장으로 합니다.
+
+[자료]
+""" + document
+
+system_prompts = [without_rule, with_rule]
+labels = ["규칙 없음", "규칙 있음"]
+questions = ["환불 규정이 어떻게 돼요?", "원장님 성함이 뭐예요?"]
 
 for index in range(len(system_prompts)):
-    for word in words:
+    for question in questions:
         messages = []
-        add_message(messages, "user", word)
+        add_message(messages, "user", question)
 
         answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompts[index])
 
         print("\n----------------------------------------")
-        print(f"[{labels[index]}] 단어: {word}")
-        print(answer)
+        print(f"[{labels[index]}] 질문: {question}")
+        print("답변:", answer)
         print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
 ```
 
 ```bash
-python prompt_examples.py
+python context_rules.py
 ```
 
-실행 결과(답변은 실행마다 다릅니다):
+예상 결과(답은 실행마다 다릅니다):
 
 ```text
 ----------------------------------------
-[규칙만] 단어: library
-뜻: 도서관, 서재
-예문: I often go to the library on weekends to read books.
-번역: 나는 주말마다 책을 읽으러 도서관에 자주 간다.
-입력 108 Token, 출력 64 Token
+[규칙 없음] 질문: 환불 규정이 어떻게 돼요?
+답변: (?)
+...
 
 ----------------------------------------
-[규칙만] 단어: borrow
-뜻: 빌리다, 빌려주다 (상대에게서 물건을 빌리는 것을 뜻하며, 문맥에 따라 '빌려주다'의 의미로도 쓰일 수 있음)
-예문: Can I borrow your pen for a moment?
-번역: 잠깐 네 펜 좀 빌려도 될까?
-입력 110 Token, 출력 121 Token
-
-----------------------------------------
-[규칙 + 예시] 단어: library
-뜻: 도서관
-예문: I often go to the library to study on weekends.
-번역: 나는 주말에 공부하러 도서관에 자주 간다.
-입력 168 Token, 출력 55 Token
-
-----------------------------------------
-[규칙 + 예시] 단어: borrow
-뜻: 빌리다
-예문: Can I borrow your pen for a moment?
-번역: 잠깐 네 펜을 빌려도 될까?
-입력 170 Token, 출력 53 Token
+[규칙 있음] 질문: 환불 규정이 어떻게 돼요?
+답변: 자료에 없어서 알 수 없어요.
+...
 ```
 
-|              | 규칙만        | 규칙 + 예시   |
-| ------------ | ------------- | ------------- |
-| library 출력 | 64 Token      | 55 Token      |
-| borrow 출력  | 121 Token     | 53 Token      |
-| 비용 합계    | `$0.00011430` | `$0.00008780` |
+- `규칙 있음`은 두 질문 모두 `자료에 없어서 알 수 없어요.`로 일정하게 답해야 합니다.
+- `규칙 없음`은 모른다고 하더라도 표현이 제각각이거나, 자료에 없는 내용을 지어낼 수 있습니다. 지어낼 수도, 안 지어낼 수도 있어서 **한 번의 결과로 안전하다고 단정할 수 없습니다.** 규칙을 명시하고 질문을 바꿔 가며 여러 번 확인합니다.
 
-- **형식(세 줄)은 4개 모두 지켰습니다.** 이번에는 규칙만으로도 형식은 충분했습니다.
-- 차이는 **내용의 정도**였습니다. `규칙만`의 `borrow` 뜻에는 괄호 설명이 길게 붙었고, 예시를 보여 준 쪽은 `빌리다`로 간결했습니다. 예시는 형식뿐 아니라 얼마나 자세히 쓸지의 기준도 알려 줍니다.
-- 예시 때문에 입력은 늘었지만 출력이 줄어 합계는 오히려 더 쌌습니다. 출력 단가가 입력의 5배이기 때문입니다.
-- **주의:** `규칙만`의 `borrow` 뜻에 나온 `빌려주다`는 틀린 설명입니다. 빌려주다는 `lend`이고 `borrow`는 빌리다입니다. Claude의 답도 틀릴 수 있으므로 확인이 필요합니다.
+### 실습 5. 재료를 조립하는 `build_system_prompt`
 
-### 실습 6. 성격 모음 `personas` 만들기
-
-`chatbot.py`의 맨 끝에 아래 딕셔너리를 추가합니다. 이름(키)에 system 프롬프트(값)를 연결합니다. 값이 `""`인 `기본 챗봇`은 `system`을 보내지 않으므로 지금까지의 챗봇과 같습니다.
+`chatbot.py`의 맨 끝에 아래 함수를 추가합니다. 기존 코드는 건드리지 않습니다.
 
 ```python
-personas = {
-    "기본 챗봇": "",
-    "파이썬 선생님": """당신은 파이썬을 처음 배우는 초등학생을 가르치는 친절한 선생님입니다.
-규칙:
-1. 답은 최대 세 문장으로 합니다.
-2. 어려운 용어에는 일상 속 비유를 하나 들어 설명합니다.
-3. 마지막 문장은 학생에게 하는 질문으로 끝냅니다.""",
-    "영어 단어 선생님": """당신은 영어 단어 선생님입니다.
-사용자가 영어 단어를 말하면 아래 세 줄 형식으로만 답합니다.
-뜻: (한국어 뜻)
-예문: (영어 예문 한 개)
-번역: (예문의 한국어 번역)
+def build_system_prompt(base_prompt, user_name="", reference=""):
+    parts = []
 
-예시:
-사용자: apple
-답변:
-뜻: 사과
-예문: I eat an apple every morning.
-번역: 나는 매일 아침 사과를 먹는다.""",
-    "간결한 도우미": "당신은 간결한 도우미입니다. 모든 답은 두 문장 이내로, 핵심만 말합니다.",
-}
+    if base_prompt != "":
+        parts.append(base_prompt)
+
+    parts.append("현재 시각: " + get_now_text())
+
+    if user_name != "":
+        parts.append("사용자 이름: " + user_name)
+
+    if reference != "":
+        parts.append(
+            "[자료]\n"
+            + reference
+            + '\n(자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.)'
+        )
+
+    return "\n\n".join(parts)
 ```
 
 ```bash
-python -c "from chatbot import personas; print(personas.keys())"
+python -c "from chatbot import build_system_prompt; print(build_system_prompt('당신은 도우미입니다.', '지민', '수강료는 20만 원입니다.'))"
 ```
+
+예상 결과(시각은 지금 시각입니다):
 
 ```text
-dict_keys(['기본 챗봇', '파이썬 선생님', '영어 단어 선생님', '간결한 도우미'])
+당신은 도우미입니다.
+
+현재 시각: 2026-12-01 14:30:05
+
+사용자 이름: 지민
+
+[자료]
+수강료는 20만 원입니다.
+(자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.)
 ```
 
-### 실습 7. 웹 화면에서 성격 고르기 (streamlit_app.py 최종 코드)
+- 성격, 이름, 자료가 비어 있으면 그 조각은 `system`에 넣지 않습니다. 현재 시각은 항상 넣습니다.
+- 자료가 있을 때만 "자료에 없으면 모른다고 답하라"는 규칙을 함께 붙입니다.
 
-사이드바에 `st.selectbox`를 두고, 고른 이름으로 `personas[persona_name]`을 꺼내 `ask_claude`의 세 번째 인자로 넘깁니다. **선택 상자는 `if prompt:` 블록보다 위에** 있어야 처리할 때 고른 값을 쓸 수 있으므로 사이드바 블록을 위쪽에 하나 더 만들었습니다. 아래가 **`streamlit_app.py` 최종 전체 코드**입니다.
+### 실습 6. 웹 화면에 이름·자료 입력칸 연결
+
+사이드바 위쪽 블록(`if prompt:`보다 위)에 `st.text_input`, `st.text_area`를 만들고, 처리할 때 `build_system_prompt`로 조립합니다. 입력칸이 `if prompt:` 블록보다 위에 있어야 처리할 때 값을 쓸 수 있습니다. 이 단계의 변경은 실습 7의 최종 코드에 모두 들어 있습니다.
+
+```bash
+streamlit run streamlit_app.py
+```
+
+확인 순서:
+
+1. `내 이름`에 `지민`을 입력하고 채팅창에 `내 이름이 뭐야?`를 입력합니다.
+2. `참고 자료`에 학원 안내 4줄을 붙여넣고 칸 밖을 클릭한 뒤 `수강료가 얼마예요?`, `환불 규정은요?`를 차례로 입력합니다.
+
+예상 결과(답은 실행마다 다릅니다): 1번은 `지민`, 2번의 수강료는 자료대로 `20만 원`, 환불 규정은 `자료에 없어서 알 수 없어요.` 계열로 답합니다.
+
+### 실습 7. 자료가 길어지면 비용이 얼마나 늘어나는가
+
+프로젝트 최상위 폴더에 `context_size.py`를 만듭니다. 짧은 학원 안내를 1번, 20번, 100번 반복해 자료가 길어진 상황을 흉내 냅니다.
+
+```python
+# 자료가 길어질수록 입력 Token과 비용이 늘어나는 것 확인 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message, ask_claude, build_system_prompt, calculate_cost
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+document = """그린 코딩 학원 안내
+- 수업 시간: 평일 저녁 7시부터 9시 30분까지
+- 휴무일: 일요일과 공휴일
+- 수강료: 한 달에 20만 원
+- 주차: 건물 주차장은 없고, 근처 공영주차장을 이용합니다.
+"""
+
+question = "수강료가 얼마예요? 숫자만 답해 줘."
+repeat_counts = [1, 20, 100]
+
+for count in repeat_counts:
+    reference = document * count
+    system_prompt = build_system_prompt("당신은 학원 안내 도우미입니다.", "", reference)
+
+    messages = []
+    add_message(messages, "user", question)
+
+    answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompt)
+    cost = calculate_cost(in_tokens, out_tokens)
+
+    print(f"\n자료 {count}번 반복 (글자 수 {len(reference)})")
+    print("답변:", answer)
+    print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+    print(f"1번 호출 비용 ${cost:.8f} / 1000번 호출 비용 ${cost * 1000:.4f}")
+```
+
+```bash
+python context_size.py
+```
+
+실행 결과:
+
+```text
+자료 1번 반복 (글자 수 110)
+답변: 200000
+입력 231 Token, 출력 4 Token
+1번 호출 비용 $0.00002510 / 1000번 호출 비용 $0.0251
+
+자료 20번 반복 (글자 수 2200)
+답변: 200000
+입력 2359 Token, 출력 4 Token
+1번 호출 비용 $0.00023790 / 1000번 호출 비용 $0.2379
+
+자료 100번 반복 (글자 수 11000)
+답변: 200000
+입력 11319 Token, 출력 4 Token
+1번 호출 비용 $0.00113390 / 1000번 호출 비용 $1.1339
+```
+
+| 자료 반복 | 글자 수 | 입력 Token | 1번 호출 비용 | 1000번 호출 비용 |
+| --------- | ------- | ---------- | ------------- | ---------------- |
+| 1번       | 110     | 231        | `$0.00002510` | `$0.0251`        |
+| 20번      | 2,200   | 2,359      | `$0.00023790` | `$0.2379`        |
+| 100번     | 11,000  | 11,319     | `$0.00113390` | `$1.1339`        |
+
+- 답은 세 번 모두 `200000`(20만 원)으로 같습니다. **정보는 그대로인데 비용만 약 45배** 커졌습니다. (`0.0011339 ÷ 0.0000251 ≈ 45`)
+- 20번과 100번의 차이로 계산하면 자료 한 벌이 약 112 Token(`(11319 − 2359) ÷ 80`)이고, 나머지 약 119 Token은 성격·시각·질문 등 고정 부분입니다. `119 + 112 × 100 = 11319`
+- 이번 한글 자료에서는 글자 수와 Token 수가 거의 비슷했습니다(110글자 ≈ 112 Token). 모든 글이 그렇다는 뜻은 아니므로 정확한 값은 `usage`로 확인합니다.
+- 컨텍스트에는 **필요한 것만** 넣어야 합니다.
+
+### 실습 8. 자료가 길면 경고하기 (streamlit_app.py 최종 코드)
+
+자료 글자 수를 `st.caption`으로 보여 주고, `3000`글자를 넘으면 `st.warning`을 띄웁니다. 비용을 막는 것이 아니라 **사용자가 비용을 알고 쓰게** 알려 주는 장치입니다. 아래가 **`streamlit_app.py` 최종 전체 코드**입니다.
 
 ```python
 import anthropic
 import streamlit as st
-from chatbot import add_message, calculate_cost, ask_claude, personas
+from chatbot import add_message, calculate_cost, ask_claude, personas, build_system_prompt
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
 
@@ -393,6 +430,14 @@ with st.sidebar:
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
 
+    st.header("내 정보와 자료")
+    user_name = st.text_input("내 이름 (선택)")
+    reference = st.text_area("참고 자료 (선택)", height=150)
+    st.caption(f"자료 글자 수: {len(reference)}")
+
+    if len(reference) > 3000:
+        st.warning("자료가 길면 질문할 때마다 비용이 커져요. 꼭 필요한 내용만 남겨 주세요.")
+
 prompt = st.chat_input("메시지를 입력하세요")
 
 if prompt:
@@ -403,7 +448,9 @@ if prompt:
     else:
         add_message(st.session_state["messages"], "user", question)
 
-        system_prompt = personas[persona_name]
+        system_prompt = build_system_prompt(
+            personas[persona_name], user_name.strip(), reference.strip()
+        )
         error_message = ""
 
         try:
@@ -457,111 +504,92 @@ for message in st.session_state["messages"]:
         st.write(message["content"])
 ```
 
+경고 확인용 긴 글은 터미널에서 만듭니다.
+
 ```bash
-streamlit run streamlit_app.py
+python -c "print('그린 코딩 학원 안내 ' * 330)"
 ```
 
-확인 순서:
-
-1. `기본 챗봇` 상태에서 `리스트가 뭐야?`를 입력합니다.
-2. **대화 기록 지우기**를 누르고 `파이썬 선생님`을 고른 뒤 같은 질문을 입력합니다.
-
-예상 결과(답은 실행마다 다릅니다): 1번은 되묻거나 여러 뜻을 길게 설명하고, 2번은 세 문장 이내, 비유, 질문으로 끝나는 선생님 말투로 답합니다.
-
-### 실습 8. 대화 도중에 성격 바꾸기
-
-대화 기록을 지우지 않고 아래 순서로 입력합니다.
-
-1. `기본 챗봇` 상태에서 `파이썬 리스트가 뭐야?`
-2. `영어 단어 선생님`으로 바꾸고 `travel`
-3. `간결한 도우미`로 바꾸고 `파이썬은 왜 인기가 많아?`
-
-예상 결과(답은 실행마다 다릅니다):
-
-- 2번: 앞에 파이썬 대화가 있어도 `뜻:` / `예문:` / `번역:` 세 줄 형식으로 답합니다.
-- 3번: 앞의 대화와 상관없이 두 문장 이내로 답합니다.
-- 누적 입력 Token은 단계마다 커집니다. 지난 대화와 `system`이 매번 함께 청구되기 때문입니다.
-
-`system`은 호출할 때마다 새로 보내므로, 성격을 바꾸면 **다음 호출부터** 새 규칙이 적용됩니다. 쌓인 `messages`는 그대로 함께 전달됩니다.
+출력된 3,300글자를 `참고 자료` 칸에 붙여넣고 칸 밖을 클릭하면 `자료 글자 수: 3300`과 노란 경고 상자가 나타납니다. 글을 줄이면 경고가 사라집니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                                                    | 원인과 해결                                                                                                                            |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `TypeError: ask_claude() takes 2 positional arguments but 3 were given` | `chatbot.py`의 `ask_claude`를 `system_prompt=""`가 있는 새 버전으로 바꾸지 않았습니다. 바꾸고 저장한 뒤 서버를 껐다가 다시 시작합니다. |
-| `ImportError: cannot import name 'personas'`                            | `chatbot.py` 끝에 `personas`를 추가하지 않았거나 저장하지 않았습니다.                                                                  |
-| `NameError: name 'persona_name' is not defined`                         | 선택 상자(`st.selectbox`)가 `if prompt:` 블록보다 **아래**에 있습니다. 위로 올립니다.                                                  |
-| `SyntaxError` (`personas` 근처)                                         | 따옴표 `"""`를 닫지 않았거나 항목 뒤 쉼표(`,`)가 빠졌습니다.                                                                           |
-| `KeyError: '...'` (`personas[...]`)                                     | 드롭다운에 보이는 이름과 딕셔너리의 키가 철자까지 같아야 합니다.                                                                       |
-| 규칙대로 답하지 않음                                                    | 규칙이 모호하거나 서로 부딪힙니다. 규칙을 번호로 나누어 구체적으로 쓰고, 예시를 추가합니다.                                            |
-| 답이 중간에서 끊김                                                      | `max_tokens`에 닿았습니다. 값을 키우거나 지시문으로 답 길이를 제한합니다.                                                              |
-| `chatbot.py`를 고쳤는데 반영되지 않음                                   | 서버가 옛 코드를 쓰고 있을 수 있습니다. `Ctrl+C`로 끄고 `streamlit run`을 다시 시작합니다.                                             |
-| 인증·모델·한도 오류                                                     | 브랜치 15 오류표를 확인합니다.                                                                                                         |
+| 증상                                                     | 원인과 해결                                                                                                                              |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `ImportError: cannot import name 'build_system_prompt'`  | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                                          |
+| `NameError: name 'get_now_text' is not defined`          | `chatbot.py`의 `get_now_text` 함수가 지워졌거나 철자가 다릅니다. `context_test.py`는 import 줄에 `get_now_text`를 포함했는지 확인합니다. |
+| `NameError: name 'user_name' is not defined`             | 입력칸(`st.text_input`)이 `if prompt:` 블록보다 아래에 있습니다. 위쪽 사이드바 블록으로 올립니다.                                        |
+| `TypeError: can only concatenate str (not "int") to str` | 글과 숫자를 `+`로 이었습니다. 숫자는 `str(숫자)`로 바꾸거나 f-string을 씁니다.                                                           |
+| 자료 칸에 쓴 내용이 답에 반영되지 않음                   | 입력 후 칸 밖을 클릭하거나 `Ctrl+Enter`로 입력을 확정했는지 확인합니다.                                                                  |
+| 자료에 없는 내용을 지어냄                                | "자료에 없으면 모른다고 답하라"는 규칙이 빠졌거나 모호합니다. 규칙을 번호로 명확히 쓰고 여러 질문으로 다시 확인합니다.                   |
+| 입력 Token이 갑자기 큼                                   | 자료를 길게 붙였거나 `* 횟수`를 크게 썼습니다. `usage`의 입력 Token을 확인합니다.                                                        |
+| `chatbot.py`를 고쳤는데 반영되지 않음                    | 서버가 옛 코드를 쓰고 있을 수 있습니다. `Ctrl+C`로 끄고 `streamlit run`을 다시 시작합니다.                                               |
+| 인증·모델·한도 오류                                      | 브랜치 15 오류표를 확인합니다.                                                                                                           |
 
 ### 확인 문제
 
-**문제 1.** `system` 프롬프트와 `user` 메시지는 API에 어떻게 다르게 넣습니까?
+**문제 1.** 컨텍스트에는 무엇이 포함됩니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`user` 메시지는 `messages` 리스트 안에 `{"role": "user", "content": ...}`로 넣고, `system`은 `client.messages.create(...)`의 **별도 인자** `system=`으로 보냅니다.
+`system` 프롬프트, 지난 대화(`messages`), 지금 질문, 그리고 그 안에 넣은 자료나 사용자 정보 등 Claude가 한 번 답할 때 보는 모든 재료가 포함됩니다.
 
 </details>
 
-**문제 2.** 막연한 질문 `파이썬 리스트에 대해 알려줘.`가 비용이 더 큰 이유는 무엇입니까?
+**문제 2.** Claude에게 오늘 날짜를 알려 주려면 어떻게 해야 합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Claude가 대상, 길이, 형식을 추측해서 답을 길게 쓰기 때문에 **출력 Token**이 크게 늘고, 출력 단가가 입력 단가의 5배라 비용이 큽니다. 이번 실험에서는 출력이 `max_tokens`(1000)까지 닿아 약 7배 차이가 났습니다.
+Claude는 실시간 시계가 없으므로 프로그램이 현재 시각을 구해(`get_now_text()`) `system`에 글로 넣어 줘야 합니다.
 
 </details>
 
-**문제 3.** 규칙과 함께 예시를 보여 주면 어떤 점이 좋아집니까?
+**문제 3.** 자료를 넣을 때 "자료에 없으면 모른다고 답하라"는 규칙을 함께 쓰는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-원하는 형식뿐 아니라 얼마나 자세히 쓸지의 기준도 알려 주어, 답이 예시처럼 간결하고 일정해지는 경향이 있습니다. 이번 실험에서 `borrow`의 뜻이 `빌리다`로 간결해졌습니다.
+규칙이 없으면 자료에 없는 내용을 지어내거나 답이 제각각일 수 있기 때문입니다. 한 번의 결과로 안전하다고 단정할 수 없으므로 규칙을 명시하고 질문을 바꿔 가며 여러 번 확인합니다.
 
 </details>
 
-**문제 4.** `def ask_claude(client, messages, system_prompt="")`에서 `system_prompt=""`처럼 기본값을 준 이유는 무엇입니까?
+**문제 4.** 같은 질문인데 자료를 1번에서 100번 반복으로 늘렸더니 답은 같고 비용만 약 45배 늘었습니다. 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-세 번째 인자를 넘기지 않는 기존 호출(`ask_claude(client, messages)`)도 오류 없이 그대로 동작하게 하기 위해서입니다. 인자를 안 넘기면 `""`로 처리되어 `system`을 보내지 않습니다.
+자료가 질문할 때마다 통째로 `system`으로 전송되어 입력 Token으로 청구되기 때문입니다. 필요한 정보는 같아도 자료가 길어진 만큼 입력 Token이 늘어납니다.
 
 </details>
 
-**문제 5.** 선택 상자(`st.selectbox`)를 `if prompt:` 블록 위에 둔 이유는 무엇입니까?
+**문제 5.** `"\n\n".join(["가", "나", "다"])`의 결과는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Streamlit은 코드를 위에서 아래로 실행하므로, 질문을 처리하는 `if prompt:` 안에서 고른 성격(`persona_name`)을 쓰려면 그보다 먼저 선택 상자가 실행되어 값이 만들어져 있어야 하기 때문입니다.
+`"가\n\n나\n\n다"`입니다. 리스트의 글들 사이에 `\n\n`(빈 줄 하나)을 넣어 하나의 글로 이어 붙입니다. 출력하면 가, 빈 줄, 나, 빈 줄, 다 순서로 보입니다.
 
 </details>
 
-**문제 6.** `system` 프롬프트가 길어지면 비용에 어떤 영향이 있습니까?
+**문제 6.** 입력 Token이 `2359`이고 출력 Token이 `4`일 때 Haiku 5.5(입력 $0.10, 출력 $0.50, 100만 Token당)의 1번 호출 비용은 얼마입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`system`도 매 호출마다 입력 Token으로 청구되므로, 길어질수록 호출마다 입력 비용이 늘어납니다.
+`(2359 × 0.10 + 4 × 0.50) ÷ 1,000,000 = (235.9 + 2) ÷ 1,000,000 = 0.0002379` 달러입니다. `$0.00023790`으로 표시합니다.
 
 </details>
 
 ### 핵심 정리
 
-- 지시문을 구체적으로 쓰면 답이 원하는 쪽으로 좁혀지고, 출력이 줄어 비용도 줄어듭니다.
-- 항상 적용할 역할과 규칙은 `system=` 인자로 한 번에 줍니다. `messages`와는 별도입니다.
-- system 프롬프트는 역할, 대상, 규칙, 형식으로 구성하고, 규칙은 번호로 나누어 구체적으로 씁니다.
-- 예시를 함께 보여 주면 형식과 답의 정도가 더 일정해지는 경향이 있습니다.
-- `system`도 매번 입력 Token으로 청구됩니다.
-- 함수 인자에 기본값을 주면 기존 코드를 고치지 않고 기능을 추가할 수 있습니다.
-- `st.selectbox`로 고른 이름에 해당하는 system 프롬프트를 `personas` 딕셔너리에서 꺼내 씁니다. 성격을 바꾸면 다음 호출부터 적용됩니다.
-- Claude의 답은 틀릴 수 있으므로 중요한 내용은 확인합니다.
-- 다음 브랜치(19)에서는 Claude에게 어떤 정보를 어떻게 넣어 줄지, 즉 Context Engineering을 배웁니다.
+- 컨텍스트는 Claude가 한 번 답할 때 보는 모든 재료이고, Context Engineering은 거기에 무엇을 넣고 뺄지 설계하는 일입니다.
+- 현재 시각, 사용자 이름, 우리 자료처럼 Claude가 스스로 알 수 없는 정보는 프로그램이 `system`에 넣어 줍니다.
+- 자료를 넣을 때는 "자료에 없으면 모른다고 답하라"는 규칙을 함께 쓰고, 질문을 바꿔 가며 여러 번 확인합니다.
+- 자료와 `system`은 질문할 때마다 통째로 전송되어 입력 Token으로 청구됩니다. 이번 실험에서 자료를 100배로 늘리자 비용이 약 45배가 되었습니다.
+- `build_system_prompt`로 성격, 시각, 이름, 자료를 한 글로 조립하고, 비어 있는 재료는 뺍니다.
+- 입력칸은 `if prompt:` 블록보다 위에 두어야 처리할 때 값을 쓸 수 있습니다.
+- 자료가 길면 글자 수를 보여 주고 경고해 사용자가 비용을 알고 쓰게 합니다.
+- 자료를 통째로 붙여 넣는 방법은 자료가 짧을 때만 씁니다. 자료가 많을 때의 방법(RAG)은 브랜치 35 이후에 배우고, 대화 기록이 길어지는 문제는 브랜치 25~26에서 다룹니다.
+- 다음 브랜치(20)에서는 답을 한 번에 받지 않고 조금씩 받는 Generator와 `yield`를 배웁니다.
