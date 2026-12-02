@@ -1,548 +1,339 @@
-## 26. 기록 제한 · 새 대화
+## 27. DB 개념 + Supabase
 
-> 브랜치: `26` / 학습 시간: 2시간
+> 브랜치: `27` / 학습 시간: 2시간
 
 ### 목표
 
-- 대화가 길어질수록 **입력 Token과 비용이 계속 커지는 것**을 숫자로 확인합니다.
-- 기록 전체가 아니라 **최근 N쌍만** Claude에게 보내는 방법(`리스트[-n:]`)을 익히고, `limit_messages` 함수로 만듭니다.
-- 기록이 잘려도 **화면(원래 기록)은 그대로**이고, 잘린 것은 보낼 목록뿐인 것을 확인합니다.
-- 현재 방의 기록을 비워 **새 대화**를 시작하는 기능(`/새대화`)을 만듭니다.
-- 웹 화면 사이드바에 체크박스와 슬라이더를 추가해 기록 제한을 직접 조절합니다.
+- 파일(`chat_history.json`)에 대화를 저장할 때 생기는 문제(동시에 저장하면 한쪽이 덮어써져 사라짐)를 직접 재현해 봅니다.
+- DB(데이터베이스)의 기본 단어인 표(table), 행(row), 열(column)을 이해하고, 대화 기록이 어떤 표가 되는지 그려 봅니다.
+- Supabase 계정과 프로젝트를 만들고, 화면(Table Editor)에서 `messages` 표를 만듭니다.
+- 행을 직접 넣어 보고, 필터로 **방1의 행만** 골라 봅니다.
+- Supabase 연결 정보(프로젝트 주소, publishable 키)를 `.streamlit/secrets.toml`에 안전하게 보관하고 형식을 점검합니다.
 
 ### 핵심 개념
 
-| 개념                                  | 설명                                                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| 기록과 비용                           | 기억을 위해 매 질문마다 이전 대화 전체를 다시 보내므로, 대화가 길어질수록 입력 Token과 비용이 계속 늘어납니다.                 |
-| 기록 제한                             | 보낼 때 최근 대화만 남기고 오래된 앞부분은 보내지 않습니다. 대가로 **잘려 나간 내용은 Claude가 모르게** 됩니다.                |
-| `리스트[-5:]`                         | **뒤에서 5개**를 잘라 새 리스트를 만듭니다. 리스트가 5개보다 짧으면 있는 만큼만 나옵니다.                                      |
-| `리스트[:3]`                          | **앞에서 3개**를 잘라 새 리스트를 만듭니다.                                                                                    |
-| `리스트[-1]`                          | 리스트의 맨 마지막 항목입니다.                                                                                                 |
-| `max_pairs`                           | 남길 "질문·답 쌍"의 수입니다. 남길 메시지 수는 `max_pairs * 2 + 1`이고, `+ 1`은 방금 한 질문입니다.                            |
-| 홀수 개로 자르기                      | 기록은 `user, assistant, ..., user` 순서로 쌓이고 마지막이 방금 한 질문이라, **홀수 개**로 자르면 첫 메시지도 `user`가 됩니다. |
-| `max_pairs is None`                   | "제한 없음"이라는 뜻으로 기록을 그대로 돌려줍니다.                                                                             |
-| 원본 보존                             | 자르면 새 리스트가 만들어지므로 **원래 기록은 그대로**입니다. 화면에는 전체 대화를, Claude에게는 최근 부분만 보낼 수 있습니다. |
-| 새 대화                               | 현재 방의 기록을 `histories[session_id] = []`로 비웁니다. 기록이 비면 Claude는 이전 내용을 다시 모르게 됩니다.                 |
-| `f"질문{number}"`                     | 글 안에 변수 값을 넣는 f-string입니다.                                                                                         |
-| `range(1, 6)`                         | 1, 2, 3, 4, 5로 바뀌며 5번 반복하는 `for`문에 씁니다.                                                                          |
-| `st.checkbox("글", value=True)`       | 체크 상자를 만들고, 체크되어 있으면 `True`를 돌려줍니다.                                                                       |
-| `st.slider("글", 최소, 최대, 기본값)` | 막대를 끌어 숫자를 고르는 위젯입니다. 고른 숫자를 돌려줍니다.                                                                  |
+| 개념                              | 설명                                                                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 파일 저장의 한계                  | 파일은 통째로 읽고 통째로 씁니다. 두 사람이 같은 시각에 읽어 각자 더한 뒤 저장하면 나중에 저장한 쪽이 먼저 저장한 쪽을 덮어씁니다.         |
+| DB(데이터베이스)                  | 데이터를 표로 정리해 저장하는 별도의 서버입니다. 필요한 행만 읽고 쓰고, 동시 요청도 알아서 처리합니다.                                     |
+| 표(table)                         | 같은 종류의 데이터 묶음입니다. 엑셀 시트와 비슷합니다. 예: `messages`                                                                      |
+| 열(column)                        | 표의 세로 칸(항목 이름)입니다. 예: `room`, `role`, `content`                                                                               |
+| 행(row)                           | 표의 가로 한 줄(데이터 하나)입니다. 예: 메시지 하나                                                                                        |
+| 기본 키(primary key)              | 행 하나를 구별하는 번호표입니다. `id` 열이 맡습니다.                                                                                       |
+| `bigint` / `text` / `timestamptz` | 큰 정수 / 글 / 시각의 타입입니다. `id`는 `bigint`, `created_at`은 `timestamptz`, 우리가 추가한 열은 `text`입니다.                          |
+| Supabase                          | 데이터베이스(Postgres)를 웹 화면으로 쓸 수 있게 해 주는 서비스입니다.                                                                      |
+| Table Editor                      | Supabase 화면에서 표를 만들고 행을 넣고 보는 도구입니다.                                                                                   |
+| RLS (행 수준 보안)                | 표에 켜 두면 **정책(policy)을 추가하기 전까지** 키로 접근하는 요청에 행이 하나도 안 나옵니다. Table Editor는 표를 만들 때 자동으로 켭니다. |
+| Publishable 키                    | `sb_publishable_...` 모양입니다. 권한이 낮고 RLS의 적용을 받습니다.                                                                        |
+| Secret 키                         | `sb_secret_...` 모양입니다. 권한이 높고 RLS를 건너뜁니다. **백엔드 전용이고 Git에는 절대 넣지 않습니다.**                                  |
+| `os.remove("파일 이름")`          | 파일을 지웁니다. `import os`로 가져옵니다.                                                                                                 |
+| `딕셔너리.get("이름", 기본값)`    | 그 이름이 있으면 값을, 없으면 기본값을 돌려줍니다. 없어도 오류가 나지 않습니다.                                                            |
+| `글.endswith("끝")`               | 글이 그 끝말로 **끝나면** `True`입니다. (`startswith`의 반대편)                                                                            |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 26
+git switch -c 27
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 25
+On branch 26
 nothing to commit, working tree clean
-Switched to a new branch '26'
+Switched to a new branch '27'
   01
   ...
-  25
-* 26
+  26
+* 27
   main
 ```
 
-### 실습 2. 대화가 길어질수록 입력 Token이 커지는 것 측정
+### 실습 2. 파일 저장의 문제: 두 사람이 동시에 저장하면
 
-프로젝트 최상위 폴더에 `memory_growth.py`를 만듭니다. 사람이 입력하지 않고 질문 6개를 코드가 차례로 보냅니다.
+Claude를 호출하지 않으므로 비용이 들지 않습니다. 프로젝트 최상위 폴더에 `file_problem.py`를 만듭니다.
 
 ```python
-# 대화가 길어질수록 입력 Token이 커지는 것 측정하기 (터미널 실습)
+# 파일 저장의 문제: 두 사람이 동시에 저장하면 한쪽이 사라진다
+
+import json
+import os
+
+file_name = "demo_history.json"
+
+
+def read_file():
+    with open(file_name, "r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def write_file(data):
+    with open(file_name, "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False)
+
+
+write_file([])
+
+data_a = read_file()
+data_b = read_file()
+
+data_a.append({"user": "A", "text": "안녕하세요"})
+data_b.append({"user": "B", "text": "반갑습니다"})
+
+write_file(data_a)
+write_file(data_b)
+
+result = read_file()
+
+print("A가 1개, B가 1개를 저장했으니 2개여야 합니다.")
+print("실제 저장된 메시지 수:", len(result))
+
+for item in result:
+    print(item["user"], ":", item["text"])
+
+os.remove(file_name)
+print("실습 파일을 지웠어요.")
+```
+
+```bash
+python file_problem.py
+```
+
+실행 결과(같은 코드를 실행해 확인한 출력):
+
+```text
+A가 1개, B가 1개를 저장했으니 2개여야 합니다.
+실제 저장된 메시지 수: 1
+B : 반갑습니다
+실습 파일을 지웠어요.
+```
+
+- A와 B가 **같은 시각에 파일을 읽어서**(`data_a`, `data_b`) 각자 한 줄씩 더한 뒤 차례로 통째로 저장했습니다. 나중에 저장한 B가 먼저 저장한 A의 내용을 지웠습니다.
+- 실행 중간에 멈춰서 `demo_history.json`이 남으면 `git status`에 보이니 직접 지웁니다.
+
+| 항목               | 파일(`chat_history.json`)                               | DB(데이터베이스)                                      |
+| ------------------ | ------------------------------------------------------- | ----------------------------------------------------- |
+| 저장·읽기          | 파일 **통째로** 읽고 통째로 씀                          | 필요한 **행만** 읽고 씀                               |
+| 여럿이 동시에 씀   | 위처럼 덮어써서 내용이 사라질 수 있음                   | 동시 요청을 DB가 알아서 처리함                        |
+| 사용자·대화방 구분 | 직접 구조를 설계해야 함                                 | 열(column)로 구분해 골라 읽음                         |
+| 배포했을 때        | `.gitignore`에 넣어 둔 파일이라 배포 서버에는 아예 없음 | 인터넷의 별도 서버에 있어 어디서든 같은 데이터를 읽음 |
+
+우리 대화 기록은 이런 `messages` 표가 됩니다. `room` 열이 브랜치 25의 `session_id`에 해당하고, "방1의 행만 가져와라"가 `get_history`가 하던 일입니다.
+
+| id  | room | role      | content                    |
+| --- | ---- | --------- | -------------------------- |
+| 1   | 방1  | user      | 안녕, 내 이름은 지민이야.  |
+| 2   | 방1  | assistant | 안녕하세요, 지민 님!       |
+| 3   | 방2  | user      | 영어 단어 apple 뜻이 뭐야? |
+
+### 실습 3. Supabase 가입과 프로젝트 만들기
+
+브라우저에서 진행합니다. 아래 내용은 [Supabase 요금제 페이지](https://supabase.com/pricing)와 공식 문서 예시를 확인한 것이고(2026년 12월 기준), 화면은 직접 열어 본 것이 아니라 버튼 이름이 조금 다를 수 있습니다.
+
+- 무료 플랜은 월 $0이고, 활성 프로젝트는 최대 2개, 프로젝트당 데이터베이스 크기는 500MB입니다. 무료 프로젝트는 1주일 동안 활동이 없으면 일시 정지(pause)되고, 필요할 때 다시 켤 수 있습니다.
+- 프로젝트를 만들 때는 이름, **데이터베이스 비밀번호**, 지역을 정합니다. 비밀번호는 프로젝트를 만든 뒤 대시보드가 다시 보여 주지 않으므로 **만들 때 따로 적어 둡니다.** (채팅, 코드, README, Git에는 넣지 않습니다.)
+
+1. `https://supabase.com/dashboard`에서 가입(GitHub 계정으로 가입 가능)하거나 로그인합니다.
+2. 조직(Organization)이 없으면 이름을 정해 만듭니다. 나중에 바꿀 수 있습니다.
+3. **New project**를 누르고 입력합니다.
+
+| 항목              | 값                                             |
+| ----------------- | ---------------------------------------------- |
+| Name              | `ai-chat-studio`                               |
+| Database Password | 직접 만든 길고 안전한 비밀번호                 |
+| Region            | 한국과 가까운 지역 (목록에 서울이 있으면 서울) |
+| 요금제            | 무료(Free, $0)                                 |
+
+4. **Create new project**를 누르고 준비가 끝날 때까지 기다립니다.
+
+### 실습 4. `messages` 표 만들기
+
+표를 만드는 순서는 [Supabase 표 문서](https://supabase.com/docs/guides/database/tables)에 나옵니다.
+
+1. 프로젝트를 열고 왼쪽 메뉴에서 **Table Editor**를 엽니다.
+2. **New table**을 누르고 이름에 `messages`를 입력합니다.
+3. `id`와 `created_at`은 에디터가 만든 그대로 둡니다. (`id`는 `bigint` 기본 키로 행마다 고유한 번호가 붙고, `created_at`은 `timestamptz`로 행이 만들어진 시각입니다.)
+4. 열 세 개를 추가합니다. (`Add column`)
+
+| 열        | 타입   | 들어갈 값               | 대응하는 것          |
+| --------- | ------ | ----------------------- | -------------------- |
+| `room`    | `text` | `방1`                   | `session_id`         |
+| `role`    | `text` | `user` 또는 `assistant` | `message["role"]`    |
+| `content` | `text` | 메시지 글               | `message["content"]` |
+
+5. **Save**를 누릅니다.
+6. 열이 `id`, `created_at`, `room`, `role`, `content` **다섯 개**인지 확인합니다. 아직 행은 없어서 비어 있는 것이 정상입니다.
+
+보안 설정(RLS)은 끄지 않고 그대로 둡니다. 문서에 따르면 대시보드의 Table Editor는 만드는 표에 RLS를 자동으로 켭니다. RLS가 켜지면 정책(policy)을 추가하기 전까지 키로 접근하는 요청에 행이 하나도 돌려지지 않습니다. 그래서 안전하게 시작하지만, 브랜치 29에서 Python으로 읽고 쓸 때 그에 맞는 설정이 필요합니다.
+
+### 실습 5. 행 넣고 방1만 골라 보기
+
+Table Editor에서 `messages` 표를 열고 **Insert row**로 아래 3행을 하나씩 넣고 **Save**를 누릅니다. `id`와 `created_at`은 비워 둡니다. 저장하면 번호와 시각이 저절로 채워집니다.
+
+| room | role      | content                    |
+| ---- | --------- | -------------------------- |
+| 방1  | user      | 안녕, 내 이름은 지민이야.  |
+| 방1  | assistant | 안녕하세요, 지민 님!       |
+| 방2  | user      | 영어 단어 apple 뜻이 뭐야? |
+
+1. 표에 행이 **3개** 보이고 `id`, `created_at`이 저절로 채워져 있는지 확인합니다.
+2. 표 위쪽의 **Filter**에서 `room` 열이 `방1`과 같다(equals)는 조건을 적용합니다.
+3. 행이 **2개**(방1의 user, assistant)만 보여야 합니다. 이것이 브랜치 25의 `get_history(histories, "방1")`이 하던 일(방 번호로 그 방의 기록만 꺼내기)을 DB가 해 주는 모습입니다. 필터를 지우면 다시 3개가 보입니다.
+
+- 열 머리글의 메뉴에서 정렬(sort)도 할 수 있습니다.
+- 대시보드에서 모든 행이 보이는 것은 **관리자**로 보고 있기 때문입니다. 키를 쓰는 프로그램은 RLS 정책을 만들기 전에는 행을 못 봅니다.
+
+### 실습 6. 연결 정보를 안전하게 보관하기
+
+[Supabase API 키 문서](https://supabase.com/docs/guides/api/api-keys)에 따르면 키는 두 종류입니다.
+
+| 키          | 모양                 | 권한 | 사용 위치                                        |
+| ----------- | -------------------- | ---- | ------------------------------------------------ |
+| Publishable | `sb_publishable_...` | 낮음 | 브라우저, 모바일 앱, CLI 같은 클라이언트 쪽 코드 |
+| Secret      | `sb_secret_...`      | 높음 | 서버, Edge Functions, 작업 같은 백엔드 코드      |
+
+- Publishable 키는 RLS의 적용을 받고, Secret 키는 RLS를 건너뜁니다.
+- Secret 키는 브라우저, 배포하는 앱, 소스 관리(Git)에 절대 넣지 않습니다.
+- 옛 키인 `anon`, `service_role`(`eyJ`로 시작)도 있지만 2027년 초 사용 중단 계획이 있다고 하니 새 키를 씁니다.
+- **지금은 publishable 키만 보관합니다.** 어떤 키를 쓸지와 RLS 정책은 브랜치 29, 30에서 정합니다. Secret 키는 그때까지 복사하지 않습니다.
+
+1. Supabase 대시보드에서 프로젝트를 열고 위쪽의 **Connect**를 누릅니다. 프로젝트 URL과 publishable 키가 나옵니다. (Settings > API Keys에서도 키를 볼 수 있습니다.)
+2. 터미널에서 파일을 엽니다.
+
+```bash
+code .streamlit/secrets.toml
+```
+
+3. 기존 `ANTHROPIC_API_KEY = "..."` 줄은 그대로 두고, 맨 끝에 아래 두 줄을 추가합니다. 따옴표 안의 값은 복사한 실제 값으로 바꾸고 `Ctrl+S`로 저장합니다.
+
+```toml
+SUPABASE_URL = "https://여기에-프로젝트-주소.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_여기에-키"
+```
+
+프로젝트 최상위 폴더에 `check_supabase_secrets.py`를 만듭니다. 값을 출력하지 않고 형식만 검사합니다.
+
+```python
+# Supabase 연결 정보의 형식 점검 (값은 출력하지 않음)
 
 import tomllib
-import anthropic
-from langchain_anthropic import ChatAnthropic
-from chatbot import add_message, ask_chain, calculate_cost, personas, build_system_prompt
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
-llm = ChatAnthropic(
-    model="claude-haiku-5-5",
-    api_key=secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1000,
-)
-
-system_prompt = build_system_prompt(personas["간결한 도우미"])
-
-questions = [
-    "파이썬 리스트가 뭐야?",
-    "딕셔너리는 뭐야?",
-    "튜플은 뭐야?",
-    "집합(set)은 뭐야?",
-    "for문은 뭐야?",
-    "함수는 뭐야?",
-]
-
-messages = []
-total_input = 0
-total_cost = 0
-turn = 0
-
-print("번호 | 보낸 메시지 수 | 입력 Token | 출력 Token")
-
-for question in questions:
-    turn = turn + 1
-    add_message(messages, "user", question)
-
-    try:
-        answer, in_tokens, out_tokens = ask_chain(llm, messages, system_prompt)
-    except anthropic.APIError as e:
-        print("오류가 발생했어요:", e)
-        break
-
-    add_message(messages, "assistant", answer)
-
-    total_input = total_input + in_tokens
-    total_cost = total_cost + calculate_cost(in_tokens, out_tokens)
-
-    print(f"{turn} | {len(messages) - 1} | {in_tokens} | {out_tokens}")
-
-print(f"\n입력 Token 합계: {total_input}")
-print(f"누적 비용: ${total_cost:.8f}")
-```
-
-```bash
-python memory_growth.py
-```
-
-예상 결과(숫자는 실행마다 다릅니다):
-
-```text
-번호 | 보낸 메시지 수 | 입력 Token | 출력 Token
-1 | 1 | NNN | NN
-2 | 3 | NNN | NN
-3 | 5 | NNN | NN
-4 | 7 | NNN | NN
-5 | 9 | NNN | NN
-6 | 11 | NNN | NN
-
-입력 Token 합계: NNNN
-누적 비용: $0.0000NNNN
-```
-
-- "보낸 메시지 수"는 `1, 3, 5, 7, 9, 11`로 늘고, **입력 Token도 매번 늘어납니다.** 출력 Token은 답이 짧아서 크게 변하지 않습니다.
-- `len(messages) - 1`은 호출이 끝나면 답이 하나 더 쌓여 있으므로, 방금 보낸 개수를 맞추려고 `1`을 뺀 것입니다.
-
-### 실습 3. 최근 N쌍만 남기기
-
-Claude를 호출하지 않으므로 비용이 들지 않습니다. 프로젝트 최상위 폴더에 `memory_limit.py`를 만듭니다.
-
-```python
-# 기록 제한: 최근 N쌍만 남기기 (Claude 호출 없음)
-
-from chatbot import add_message
-
-messages = []
-
-for number in range(1, 6):
-    add_message(messages, "user", f"질문{number}")
-    add_message(messages, "assistant", f"답{number}")
-
-add_message(messages, "user", "질문6")
-
-print("전체 메시지 수:", len(messages))
-
-max_pairs = 2
-keep = max_pairs * 2 + 1
-print("남길 메시지 수:", keep)
-
-recent = messages[-keep:]
-
-print("\n[보낼 메시지]")
-for message in recent:
-    print(message["role"], ":", message["content"])
-
-print("\n보낼 메시지 수:", len(recent))
-print("첫 메시지의 역할:", recent[0]["role"])
-print("마지막 메시지의 역할:", recent[-1]["role"])
-print("원래 기록의 메시지 수 (그대로여야 함):", len(messages))
-
-short = messages[:3]
-print("\n짧은 기록(3개)에 [-5:]를 적용하면:", len(short[-keep:]), "개")
-```
-
-```bash
-python memory_limit.py
-```
-
-실행 결과(같은 로직을 실행해 확인한 출력):
-
-```text
-전체 메시지 수: 11
-남길 메시지 수: 5
-
-[보낼 메시지]
-user : 질문4
-assistant : 답4
-user : 질문5
-assistant : 답5
-user : 질문6
-
-보낼 메시지 수: 5
-첫 메시지의 역할: user
-마지막 메시지의 역할: user
-원래 기록의 메시지 수 (그대로여야 함): 11
-
-짧은 기록(3개)에 [-5:]를 적용하면: 3 개
-```
-
-- 질문1~3과 답1~3은 잘려 나가서 Claude는 **질문4부터**만 봅니다. 이름 같은 앞부분의 정보는 잊어버립니다.
-- 자른 기록이 항상 `user`로 시작하도록 **홀수 개**로 자릅니다. Claude API 문서는 [요청 안에서 같은 역할의 메시지가 연속되면 하나의 턴으로 합쳐진다](https://platform.claude.com/docs/en/api/messages)고 설명합니다. "첫 메시지는 반드시 `user`여야 한다"는 규칙은 문서에서 확인하지 못했지만, 안전하게 항상 `user`로 시작하게 만들었습니다.
-
-### 실습 4. 새 대화: 현재 방의 기록 지우기
-
-새 대화를 시작하는 방법은 두 가지입니다.
-
-1. **기록을 비운다:** `histories[session_id] = []`
-2. **새 방을 쓴다:** `/방3`처럼 아직 없는 방 이름으로 옮깁니다. (브랜치 25)
-
-이번에는 1번을 `/새대화` 명령으로 만듭니다. `/새대화`는 일반 방 이동(`/방이름`)보다 **먼저** 검사해야 합니다. 둘 다 `/`로 시작하기 때문입니다. 프로젝트 최상위 폴더에 `memory_new.py`를 만듭니다.
-
-```python
-# 새 대화: 현재 방의 기록 지우기 (터미널 실습)
-
-import tomllib
-import anthropic
-from langchain_anthropic import ChatAnthropic
-from chatbot import add_message, ask_chain, get_history, personas, build_system_prompt
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-llm = ChatAnthropic(
-    model="claude-haiku-5-5",
-    api_key=secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1000,
-)
-
-histories = {}
-
-system_prompt = build_system_prompt(personas["간결한 도우미"])
-session_id = "방1"
-
-print("대화방 챗봇입니다.")
-print("명령: /새대화 (현재 방 기록 지우기), /방이름 (방 옮기기), 종료")
-
-while True:
-    question = input(f"\n[{session_id}] 나: ").strip()
-
-    if question == "종료":
-        break
-
-    if question == "":
-        print("질문이 비어 있어요. 다시 입력해 주세요.")
-        continue
-
-    if question == "/새대화":
-        count = len(get_history(histories, session_id))
-        histories[session_id] = []
-        print(f"'{session_id}' 방의 기록을 지웠어요. (지운 메시지 {count}개)")
-        continue
-
-    if question.startswith("/"):
-        new_id = question[1:].strip()
-        if new_id == "":
-            print("방 이름이 비어 있어요. 예: /방2")
-            continue
-        session_id = new_id
-        count = len(get_history(histories, session_id))
-        print(f"'{session_id}' 방으로 이동했어요. (쌓인 메시지 {count}개)")
-        continue
-
-    messages = get_history(histories, session_id)
-    add_message(messages, "user", question)
-
-    try:
-        answer, in_tokens, out_tokens = ask_chain(llm, messages, system_prompt)
-    except anthropic.APIError as e:
-        messages.pop()
-        print("오류가 발생했어요. 방금 질문은 취소됩니다.")
-        print("자세한 내용:", e)
-        continue
-
-    add_message(messages, "assistant", answer)
-    print("Claude:", answer)
-    print(f"(입력 {in_tokens} Token, 출력 {out_tokens} Token)")
-
-print("\n대화방별 쌓인 메시지 개수:")
-for room in histories:
-    print(f"  {room}: {len(histories[room])}개")
-```
-
-```bash
-python memory_new.py
-```
-
-`안녕, 내 이름은 지민이야.` → `내 이름이 뭐라고 했지?` → `/새대화` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
-
-예상 결과(답과 Token은 실행마다 다릅니다):
-
-```text
-[방1] 나: 안녕, 내 이름은 지민이야.
-Claude: (두 문장 이내의 인사)
-
-[방1] 나: 내 이름이 뭐라고 했지?
-Claude: (지민이라는 답)
-
-[방1] 나: /새대화
-'방1' 방의 기록을 지웠어요. (지운 메시지 4개)
-
-[방1] 나: 내 이름이 뭐라고 했지?
-Claude: (이름을 모른다는 취지의 답)
-
-대화방별 쌓인 메시지 개수:
-  방1: 2개
-```
-
-같은 방, 같은 질문인데 `/새대화` 전에는 이름을 알고 **후에는 모릅니다.** 기억이 우리가 보내는 기록에 달려 있기 때문입니다.
-
-### 실습 5. 두뇌 파일에 `limit_messages` 추가
-
-`chatbot.py`의 **맨 끝**에 아래 코드를 추가합니다. 기존 코드는 건드리지 않습니다.
-
-```python
-def limit_messages(messages, max_pairs):
-    if max_pairs is None:
-        return messages
-
-    keep = max_pairs * 2 + 1
-
-    if len(messages) <= keep:
-        return messages
-
-    return messages[-keep:]
-```
-
-- `max_pairs`가 `None`이면 제한 없이 그대로 돌려주고, 기록이 남길 개수보다 짧으면 자르지 않습니다.
-- 이 함수는 **보낼 목록만** 돌려주고 원래 기록은 건드리지 않습니다.
-- 같은 로직을 질문 8번 동안 돌려서 보낼 메시지 수가 `1, 3, 5, 5, 5, 5, 5, 5`로 나오고 항상 `user`로 시작하는 것을 확인했습니다.
-
-프로젝트 최상위 폴더에 `memory_limit_chat.py`를 만들어 실제 호출로 확인합니다. 실습 2의 질문에 두 개(`클래스`, `모듈`)를 더해 8개를 보냅니다.
-
-```python
-# 기록 제한을 적용한 대화: 입력 Token이 늘지 않는 것 확인 (터미널 실습)
-
-import tomllib
-import anthropic
-from langchain_anthropic import ChatAnthropic
-from chatbot import add_message, ask_chain, calculate_cost, limit_messages, personas, build_system_prompt
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-llm = ChatAnthropic(
-    model="claude-haiku-5-5",
-    api_key=secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1000,
-)
-
-system_prompt = build_system_prompt(personas["간결한 도우미"])
-
-questions = [
-    "파이썬 리스트가 뭐야?",
-    "딕셔너리는 뭐야?",
-    "튜플은 뭐야?",
-    "집합(set)은 뭐야?",
-    "for문은 뭐야?",
-    "함수는 뭐야?",
-    "클래스는 뭐야?",
-    "모듈은 뭐야?",
-]
-
-max_pairs = 2
-messages = []
-total_input = 0
-total_cost = 0
-turn = 0
-
-print(f"최근 {max_pairs}쌍만 보냅니다.")
-print("번호 | 전체 기록 | 보낸 메시지 수 | 입력 Token")
-
-for question in questions:
-    turn = turn + 1
-    add_message(messages, "user", question)
-
-    to_send = limit_messages(messages, max_pairs)
-
-    try:
-        answer, in_tokens, out_tokens = ask_chain(llm, to_send, system_prompt)
-    except anthropic.APIError as e:
-        print("오류가 발생했어요:", e)
-        break
-
-    print(f"{turn} | {len(messages)} | {len(to_send)} | {in_tokens}")
-
-    add_message(messages, "assistant", answer)
-
-    total_input = total_input + in_tokens
-    total_cost = total_cost + calculate_cost(in_tokens, out_tokens)
-
-print(f"\n입력 Token 합계: {total_input}")
-print(f"누적 비용: ${total_cost:.8f}")
-print(f"화면(기록)에 남아 있는 메시지 수: {len(messages)}")
-```
-
-```bash
-python memory_limit_chat.py
-```
-
-예상 결과(숫자는 실행마다 다릅니다. 메시지 수 열은 같은 로직을 실행해 확인했고, 입력 Token은 예상입니다):
-
-```text
-최근 2쌍만 보냅니다.
-번호 | 전체 기록 | 보낸 메시지 수 | 입력 Token
-1 | 1 | 1 | NNN
-2 | 3 | 3 | NNN
-3 | 5 | 5 | NNN
-4 | 7 | 5 | NNN
-5 | 9 | 5 | NNN
-6 | 11 | 5 | NNN
-7 | 13 | 5 | NNN
-8 | 15 | 5 | NNN
-
-입력 Token 합계: NNNN
-누적 비용: $0.0000NNNN
-화면(기록)에 남아 있는 메시지 수: 16
-```
-
-- 4번부터 보낸 메시지 수가 `5`에서 멈추고 **입력 Token도 더 이상 크게 늘지 않습니다.** (실습 2에서는 계속 늘었습니다.)
-- 기록(`messages`)에는 8쌍이 모두 남아 있어서 마지막 줄이 `16`입니다. 잘린 것은 보낼 목록뿐입니다.
-
-### 실습 6. 웹 화면에 연결: 기록 제한 설정
-
-`streamlit_app.py`에서 **바뀌는 3곳**입니다. (이 파일의 나머지 부분은 브랜치 24와 같습니다.)
-
-**변경 1.** `from chatbot import ...` 줄의 이름 목록 끝에 `limit_messages`를 추가합니다.
-
-**변경 2.** 첫 번째 사이드바 블록에서 엔진 `selectbox` 바로 아래에 추가합니다. (`with st.sidebar:` 블록 안이므로 들여쓰기를 엔진 줄과 똑같이 맞춥니다.)
-
-```python
-    limit_on = st.checkbox("기록 제한 사용", value=True)
-
-    if limit_on:
-        max_pairs = st.slider("보낼 최근 대화 수 (질문·답 쌍)", 1, 10, 3)
-    else:
-        max_pairs = None
-```
-
-**변경 3.** 브랜치 24에서 만든 `if engine == "LangChain":` 블록 바로 위에 한 줄을 추가하고, 블록 안의 `st.session_state.messages`를 `to_send`로 바꿉니다. 들여쓰기는 원래 줄과 같게 맞춥니다.
-
-```python
-to_send = limit_messages(st.session_state.messages, max_pairs)
-
-if engine == "LangChain":
-    stream = ask_chain_stream(llm, to_send, system_prompt, usage=usage)
+url = secrets.get("SUPABASE_URL", "")
+key = secrets.get("SUPABASE_PUBLISHABLE_KEY", "")
+
+if url == "":
+    print("SUPABASE_URL: 비어 있어요. secrets.toml에 추가해 주세요.")
+elif url.startswith("https://") and url.endswith(".supabase.co"):
+    print("SUPABASE_URL: OK")
 else:
-    stream = ask_claude_stream(client, to_send, system_prompt, usage=usage)
+    print("SUPABASE_URL: 형식이 이상해요. https://...supabase.co 모양이어야 합니다.")
 
-answer = st.write_stream(stream)
+if key == "":
+    print("SUPABASE_PUBLISHABLE_KEY: 비어 있어요. secrets.toml에 추가해 주세요.")
+elif key.startswith("sb_secret_"):
+    print("SUPABASE_PUBLISHABLE_KEY: 위험! secret 키입니다. 지금은 publishable 키를 넣어 주세요.")
+elif key.startswith("sb_publishable_"):
+    print("SUPABASE_PUBLISHABLE_KEY: OK (publishable 키 형식)")
+else:
+    print("SUPABASE_PUBLISHABLE_KEY: 형식을 알 수 없어요. sb_publishable_ 로 시작하는 키인지 확인해 주세요.")
 ```
-
-- 이 시점의 기록 맨 마지막은 방금 한 질문(`user`)이라서, 자른 목록도 항상 `user`로 시작합니다.
-- 화면에 그려지는 대화(`for message in st.session_state.messages`)는 **자르지 않습니다.** 화면에는 전체 대화가 계속 보입니다.
-- 두 위젯은 `if prompt:`보다 먼저 만들어져야 합니다.
-- 작은 테스트 앱으로 체크 상태에서는 슬라이더 값(기본 `3`, 바꾸면 `5`)이, 체크를 끄면 `None`이 되는 것을 확인했습니다.
 
 ```bash
-streamlit run streamlit_app.py
+python check_supabase_secrets.py
+git status
 ```
 
-1. 사이드바에서 슬라이더를 `1`로 맞춥니다.
-2. `내 이름은 지민이야.` → `파이썬이 뭐야?` → `내 이름이 뭐라고 했지?`를 질문합니다. 마지막 답은 이름을 모른다는 취지여야 합니다.
-3. "기록 제한 사용" 체크를 끄고 다시 `내 이름이 뭐라고 했지?`를 질문합니다. 이번에는 지민이라고 답해야 합니다.
-4. 어느 경우에도 화면에는 대화가 처음부터 모두 보여야 합니다.
+예상 결과(가짜 값으로 네 가지 경우를 실행해 확인했습니다):
+
+```text
+SUPABASE_URL: OK
+SUPABASE_PUBLISHABLE_KEY: OK (publishable 키 형식)
+```
+
+`git status`에는 `.streamlit/secrets.toml`이 **나오지 않아야** 합니다. 키 값을 채팅이나 README에 붙여넣지 않습니다. 배포한 앱(Community Cloud)에서 쓰려면 그 앱의 Secrets에도 같은 두 줄을 넣어야 하고, 이는 브랜치 29에서 합니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                               | 원인과 해결                                                                                                                                           |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ImportError: cannot import name 'limit_messages'` | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                                                       |
-| `NameError: name 'limit_messages' is not defined`  | `streamlit_app.py`(또는 실습 파일)의 `from chatbot import ...` 줄에 `limit_messages`를 넣지 않았습니다.                                               |
-| `NameError: name 'max_pairs' is not defined`       | 사이드바의 슬라이더 코드가 `if prompt:`보다 아래에 있거나 만들어지지 않았습니다.                                                                      |
-| 보낸 메시지 수가 계속 늘어남                       | `limit_messages` 결과를 `ask_...`에 넘기지 않고 원래 `messages`를 넘기고 있습니다. `to_send`를 넘겨야 합니다.                                         |
-| 슬라이더를 `1`로 해도 이름을 기억함                | 제한을 적용하기 전의 `st.session_state.messages`를 그대로 넘겼거나, 체크박스를 끄지 않았는데 체크 상태를 착각했습니다. 코드와 체크 상태를 확인합니다. |
-| 자른 뒤 화면의 대화도 줄어듦                       | 화면을 그리는 `for`문에 자른 목록을 쓰고 있습니다. 화면에는 원래 기록을 씁니다.                                                                       |
-| `/새대화`가 방 이동으로 처리됨                     | `question == "/새대화"` 검사가 `question.startswith("/")` 검사보다 **아래에** 있습니다. 순서를 바꿉니다.                                              |
-| `/새대화` 뒤에도 이름을 기억함                     | `histories[session_id] = []`가 아니라 다른 변수를 비우고 있습니다. 현재 방의 이름(`session_id`)으로 비웁니다.                                         |
-| 인증·모델·한도 오류                                | 브랜치 15 오류표를 확인합니다.                                                                                                                        |
+| 증상                                            | 원인과 해결                                                                                                                                                            |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 프로젝트를 만들 때 한도에 걸림                  | 무료 플랜은 활성 프로젝트가 2개까지입니다. 쓰지 않는 프로젝트를 정리하거나 일시 정지해야 합니다. 교육용은 다른 프로젝트와 데이터가 섞이지 않게 새 프로젝트로 만듭니다. |
+| 데이터베이스 비밀번호를 잊어버림                | 만든 뒤에는 화면에 다시 보이지 않습니다. 문서에 따르면 대시보드에서 직접 다시 정할 수 있습니다.                                                                        |
+| 프로젝트가 멈춰 있음                            | 무료 프로젝트는 1주일 동안 활동이 없으면 일시 정지됩니다. 대시보드에서 다시 켭니다.                                                                                    |
+| Table Editor에서 열이 다섯 개가 아님            | `id`, `created_at`은 자동으로 만들어집니다. 우리가 추가할 열은 `room`, `role`, `content` 세 개(모두 `text`)입니다.                                                     |
+| 행을 넣었는데 `id`, `created_at`이 비어 있음    | 두 열을 에디터가 만든 그대로 두지 않고 바꿨을 수 있습니다. 표를 지우고 다시 만듭니다.                                                                                  |
+| 방1 필터 결과가 비어 있음                       | `room` 값에 공백이 섞였을 수 있습니다. 행의 `room` 값이 정확히 `방1`인지 확인합니다.                                                                                   |
+| `check_supabase_secrets.py`에서 `비어 있어요`   | `secrets.toml`에 두 줄을 추가하지 않았거나 이름이 다릅니다. `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` 철자를 확인합니다.                                              |
+| `위험! secret 키입니다`                         | `sb_secret_...` 키를 넣었습니다. publishable 키(`sb_publishable_...`)로 바꿉니다.                                                                                      |
+| `git status`에 `.streamlit/secrets.toml`이 보임 | `.gitignore`에 `.streamlit/secrets.toml`이 없거나, 이미 추적 중이었던 파일입니다. 커밋하지 말고 알려 주세요.                                                           |
+| `FileNotFoundError: .streamlit/secrets.toml`    | 프로젝트 최상위 폴더에서 실행하지 않았습니다. `cd`로 프로젝트 폴더로 이동합니다.                                                                                       |
 
 ### 확인 문제
 
-**문제 1.** 대화가 길어질수록 입력 Token과 비용이 커지는 이유는 무엇입니까?
+**문제 1.** 두 사람이 같은 시각에 파일을 읽어 각자 한 줄씩 더하고 저장하면, 왜 한 줄만 남습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Claude가 기억하는 것이 아니라 매 질문마다 이전 대화 전체를 다시 보내기 때문입니다. 기록이 길어지면 보내는 입력 Token이 매번 그만큼 늘어납니다.
+파일은 통째로 읽고 통째로 덮어쓰기 때문입니다. 둘 다 "기존 내용"에서 출발해 자기 한 줄만 더한 파일을 만들었으므로, 나중에 저장한 쪽이 먼저 저장한 쪽의 내용을 덮어씁니다. DB는 필요한 행만 추가하고 동시 요청을 알아서 처리합니다.
 
 </details>
 
-**문제 2.** 아래 코드의 결과는 무엇입니까?
-
-```python
-numbers = [1, 2, 3, 4, 5, 6, 7]
-print(numbers[-3:])
-print(numbers[:2])
-```
+**문제 2.** DB에서 표(table), 행(row), 열(column)은 각각 무엇입니까? `messages` 표를 예로 설명해 보세요.
 
 <details>
 <summary>정답 보기</summary>
 
-`[5, 6, 7]`과 `[1, 2]`입니다. `[-3:]`은 뒤에서 3개, `[:2]`는 앞에서 2개입니다.
+표는 같은 종류의 데이터 묶음(`messages`), 열은 표의 세로 칸인 항목 이름(`room`, `role`, `content` 등), 행은 표의 가로 한 줄인 데이터 하나(메시지 하나)입니다.
 
 </details>
 
-**문제 3.** 남길 질문·답 쌍이 3개일 때, 방금 한 질문을 포함해 몇 개의 메시지를 남깁니까? 홀수 개로 남기는 이유는 무엇입니까?
+**문제 3.** `id`와 `created_at` 열은 행을 넣을 때 직접 입력하지 않아도 되는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`3 * 2 + 1 = 7`개입니다. 기록은 `user, assistant, ..., user` 순서로 쌓이고 마지막이 방금 한 질문이라, 홀수 개로 자르면 첫 메시지도 `user`가 되어 순서가 깔끔하게 유지됩니다.
+에디터가 자동으로 채워지는 열로 만들었기 때문입니다. `id`는 기본 키로 행마다 고유한 번호가 붙고, `created_at`은 행이 만들어진 시각이 들어갑니다.
 
 </details>
 
-**문제 4.** 기록을 제한하면 어떤 대가가 있습니까?
+**문제 4.** Publishable 키와 Secret 키의 차이는 무엇입니까? 어느 쪽을 Git에 넣으면 안 됩니까?
 
 <details>
 <summary>정답 보기</summary>
 
-잘려 나간 앞부분의 내용은 Claude가 모르게 됩니다. 예를 들어 처음에 알려 준 이름이 최근 대화에서 밀려나면 이름을 묻는 질문에 답하지 못합니다. 비용을 줄이는 대신 잊어버리는 것입니다.
+Publishable 키(`sb_publishable_...`)는 권한이 낮고 RLS의 적용을 받으며 클라이언트 쪽에도 쓸 수 있습니다. Secret 키(`sb_secret_...`)는 권한이 높고 RLS를 건너뛰며 백엔드 전용입니다. **Secret 키는 브라우저, 배포하는 앱, Git에 절대 넣으면 안 됩니다.** 이번 브랜치에서는 `secrets.toml`에 publishable 키만 보관했고, `secrets.toml`은 `.gitignore`로 Git에서 제외됩니다.
 
 </details>
 
-**문제 5.** 기록을 제한해도 화면에는 전체 대화가 그대로 보이는 이유는 무엇입니까?
+**문제 5.** RLS가 켜진 표에서 정책(policy)이 없으면 키로 접근한 프로그램은 어떻게 됩니까? 대시보드에서는 왜 행이 보였습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`messages[-keep:]`처럼 자르면 새 리스트가 만들어지고 원래 기록은 그대로이기 때문입니다. 화면은 원래 기록으로 그리고, Claude에게는 잘린 새 리스트만 보냅니다.
+정책을 추가하기 전까지 키로 접근한 요청에는 행이 하나도 돌려지지 않습니다. 대시보드에서 행이 보인 것은 관리자로 보고 있기 때문입니다. 브랜치 29에서 Python으로 읽고 쓰려면 그에 맞는 설정이 필요합니다.
 
 </details>
 
-**문제 6.** `/새대화`를 `question.startswith("/")` 검사보다 먼저 검사해야 하는 이유는 무엇입니까?
+**문제 6.** Supabase 무료 플랜의 제한 세 가지를 말해 보세요.
 
 <details>
 <summary>정답 보기</summary>
 
-`/새대화`도 `/`로 시작하기 때문입니다. `startswith("/")` 검사가 먼저 있으면 `/새대화`가 "새대화"라는 방 이름으로 옮기는 명령으로 처리되어 기록이 지워지지 않습니다.
+활성 프로젝트는 최대 2개, 프로젝트당 데이터베이스 크기는 500MB, 무료 프로젝트는 1주일 동안 활동이 없으면 일시 정지됩니다. 일시 정지된 프로젝트는 다시 켤 수 있습니다.
 
 </details>
 
 ### 핵심 정리
 
-- 대화가 길어질수록 입력 Token과 비용이 늘어납니다. 기록 제한은 최근 대화만 보내서 이를 막습니다.
-- `리스트[-n:]`은 뒤에서 n개, `리스트[:n]`은 앞에서 n개를 새 리스트로 잘라 냅니다. 원래 리스트는 그대로입니다.
-- `limit_messages(messages, max_pairs)`는 `max_pairs * 2 + 1`개만 남기고, `max_pairs`가 `None`이면 제한 없이 그대로 돌려줍니다.
-- 기록을 제한하면 잘려 나간 내용은 Claude가 모르게 됩니다. 화면에는 전체 대화를 보여 주고, Claude에게 보낼 목록만 자릅니다.
-- 새 대화는 현재 방의 기록을 `histories[session_id] = []`로 비우는 것입니다. 기록이 비면 Claude는 이전 내용을 다시 모릅니다.
-- 웹 화면의 `st.checkbox`와 `st.slider`로 기록 제한을 직접 조절하고, 위젯은 `if prompt:`보다 먼저 만듭니다.
-- 지금 기록은 프로그램을 끄면 사라집니다. 다음 브랜치(27)에서 데이터베이스(DB)와 Supabase를 배우고, 브랜치 29에서 기록을 저장·조회합니다.
+- 파일 저장은 통째로 읽고 쓰기 때문에 여러 명이 동시에 저장하면 한쪽이 덮어써져 사라질 수 있습니다. DB는 필요한 행만 읽고 쓰고, 동시 요청도 처리합니다.
+- DB는 데이터를 표로 저장합니다. 표는 열(항목)과 행(데이터 하나)으로 이루어지고, `id` 기본 키가 행을 구별합니다.
+- 대화 기록은 `messages` 표(`id`, `created_at`, `room`, `role`, `content`)로 저장합니다. `room`은 `session_id`, 방1의 행만 고르는 것은 `get_history`의 일입니다.
+- Supabase 무료 플랜은 활성 프로젝트 2개, 500MB, 1주일 비활동 시 일시 정지입니다. 데이터베이스 비밀번호는 만들 때 따로 적어 둡니다.
+- Table Editor로 표를 만들고, Insert row로 행을 넣고, Filter로 조건에 맞는 행만 봅니다. 표에는 RLS가 자동으로 켜집니다.
+- 키는 Publishable(권한 낮음)과 Secret(권한 높음, 백엔드 전용)이 있고, Secret 키는 Git에 절대 넣지 않습니다. 연결 정보는 `.streamlit/secrets.toml`에 보관하고 `st.secrets`로 읽습니다.
+- 다음 브랜치(28)에서는 SQL(표를 다루는 명령어)을 배웁니다. 브랜치 29에서 Python으로 저장·조회·삭제를 합니다.
