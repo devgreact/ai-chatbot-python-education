@@ -1,9 +1,28 @@
 from langchain_anthropic import ChatAnthropic
 import anthropic
 import streamlit as st
-from chatbot import add_message, calculate_cost, ask_claude_stream, personas, build_system_prompt, ask_chain_stream, limit_messages
+from postgrest.exceptions import APIError
+from supabase import create_client
+from supabase_auth.errors import AuthError
+from chatbot import (
+    add_message,
+    ask_chain_stream,
+    ask_claude_stream,
+    auth_sign_in,
+    auth_sign_out,
+    auth_sign_up,
+    build_system_prompt,
+    calculate_cost,
+    db_delete_room,
+    db_load_messages,
+    db_save_message,
+    limit_messages,
+    personas,
+)
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
+
+ROOM = "web"
 
 client = anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
 
@@ -16,8 +35,55 @@ llm = ChatAnthropic(
 st.title("AI Chat Studio Python")
 st.caption("Claude와 대화하는 챗봇입니다. 아래 입력창에 메시지를 입력해 대화를 시작해 보세요.")
 
+# 방문자마다 Supabase 클라이언트를 하나씩 만듭니다. (모두가 함께 쓰면 로그인 상태가 섞입니다.)
+if "supabase" not in st.session_state:
+    st.session_state["supabase"] = create_client(
+        st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_PUBLISHABLE_KEY"]
+    )
+supabase = st.session_state["supabase"]
+
+if "user_id" not in st.session_state:
+    st.session_state["user_id"] = None
+
+if "email" not in st.session_state:
+    st.session_state["email"] = ""
+
+# 로그인하지 않았으면 로그인 화면만 보여 주고 여기서 멈춥니다.
+if st.session_state["user_id"] is None:
+    st.subheader("로그인")
+
+    with st.form("login_form"):
+        login_email = st.text_input("이메일")
+        login_password = st.text_input("비밀번호 (6자 이상)", type="password")
+        col_login, col_signup = st.columns(2)
+        login_clicked = col_login.form_submit_button("로그인")
+        signup_clicked = col_signup.form_submit_button("회원가입")
+
+        if login_clicked or signup_clicked:
+            if login_email.strip() == "" or login_password == "":
+                st.error("이메일과 비밀번호를 모두 입력해 주세요.")
+            else:
+                try:
+                    if signup_clicked:
+                        new_user_id = auth_sign_up(supabase, login_email.strip(), login_password)
+                    else:
+                        new_user_id = auth_sign_in(supabase, login_email.strip(), login_password)
+                except AuthError as e:
+                    st.error(f"로그인(가입)에 실패했어요: {e}")
+                else:
+                    st.session_state["user_id"] = new_user_id
+                    st.session_state["email"] = login_email.strip()
+                    st.rerun()
+
+    st.stop()
+
+# 로그인한 뒤 처음 한 번, 내 대화 기록을 DB에서 불러옵니다.
 if "messages" not in st.session_state:
-    st.session_state["messages"] = []
+    try:
+        st.session_state["messages"] = db_load_messages(supabase, ROOM)
+    except APIError as e:
+        st.session_state["messages"] = []
+        st.warning(f"기록을 불러오지 못했어요: {e}")
 
 if "total_cost" not in st.session_state:
     st.session_state["total_cost"] = 0
@@ -29,6 +95,18 @@ if "total_output" not in st.session_state:
     st.session_state["total_output"] = 0
 
 with st.sidebar:
+    st.caption(f"로그인: {st.session_state['email']}")
+
+    if st.button("로그아웃"):
+        auth_sign_out(supabase)
+        st.session_state["user_id"] = None
+        st.session_state["email"] = ""
+        st.session_state.pop("messages", None)
+        st.session_state["total_cost"] = 0
+        st.session_state["total_input"] = 0
+        st.session_state["total_output"] = 0
+        st.rerun()
+
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
     
@@ -106,6 +184,12 @@ if prompt:
         else:
             add_message(st.session_state["messages"], "assistant", answer)
 
+            try:
+                db_save_message(supabase, st.session_state["user_id"], ROOM, "user", question)
+                db_save_message(supabase, st.session_state["user_id"], ROOM, "assistant", answer)
+            except APIError as e:
+                st.warning(f"DB 저장에 실패했어요. 이 대화는 다음에 불러오지 못할 수 있어요: {e}")
+
             cost = calculate_cost(usage["input_tokens"], usage["output_tokens"])
             st.session_state["total_cost"] = st.session_state["total_cost"] + cost
             st.session_state["total_input"] = st.session_state["total_input"] + usage["input_tokens"]
@@ -115,11 +199,16 @@ with st.sidebar:
     st.header("대화 정보")
 
     if st.button("대화 기록 지우기"):
-        st.session_state["messages"] = []
-        st.session_state["total_cost"] = 0
-        st.session_state["total_input"] = 0
-        st.session_state["total_output"] = 0
-        st.rerun()
+        try:
+            db_delete_room(supabase, ROOM)
+        except APIError as e:
+            st.error(f"기록을 지우지 못했어요: {e}")
+        else:
+            st.session_state["messages"] = []
+            st.session_state["total_cost"] = 0
+            st.session_state["total_input"] = 0
+            st.session_state["total_output"] = 0
+            st.rerun()
 
     col1, col2 = st.columns(2)
     col1.metric("메시지 개수", len(st.session_state["messages"]))
@@ -127,4 +216,4 @@ with st.sidebar:
 
     st.write(f"누적 입력 Token: {st.session_state['total_input']}")
     st.write(f"누적 출력 Token: {st.session_state['total_output']}")
-    st.caption("새로고침(F5)하면 대화가 사라집니다.")
+    st.caption("새로고침(F5)하면 로그인이 풀립니다. 대화는 저장되어 있어서 다시 로그인하면 불러옵니다.")

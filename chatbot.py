@@ -213,8 +213,8 @@ def limit_messages(messages, max_pairs):
 
     return messages[-keep:]
 
-def db_save_message(supabase, room, role, content):
-    row = {"room": room, "role": role, "content": content}
+def db_save_message(supabase, user_id, room, role, content):
+    row = {"user_id": user_id, "room": room, "role": role, "content": content}
     response = supabase.table("messages").insert(row).execute()
     return response.data[0]["id"]
 
@@ -233,3 +233,16 @@ def db_load_messages(supabase, room):
 def db_delete_room(supabase, room):
     response = supabase.table("messages").delete().eq("room", room).execute()
     return len(response.data)
+
+def auth_sign_up(supabase, email, password):
+    response = supabase.auth.sign_up({"email": email, "password": password})
+    return response.user.id
+
+
+def auth_sign_in(supabase, email, password):
+    response = supabase.auth.sign_in_with_password({"email": email, "password": password})
+    return response.user.id
+
+
+def auth_sign_out(supabase):
+    supabase.auth.sign_out()

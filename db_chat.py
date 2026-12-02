@@ -1,4 +1,4 @@
-# 껐다 켜도 기억하는 터미널 챗봇 (대화 기록을 Supabase에 저장)
+# 로그인하는 터미널 챗봇 (대화 기록을 Supabase에 저장, 사용자별로 분리)
 
 import sys
 import tomllib
@@ -6,9 +6,13 @@ import anthropic
 from postgrest.exceptions import APIError
 from langchain_anthropic import ChatAnthropic
 from supabase import create_client
+from supabase_auth.errors import AuthError
 from chatbot import (
     add_message,
     ask_chain,
+    auth_sign_in,
+    auth_sign_out,
+    auth_sign_up,
     build_system_prompt,
     db_delete_room,
     db_load_messages,
@@ -28,6 +32,22 @@ llm = ChatAnthropic(
 supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
 
 system_prompt = build_system_prompt(personas["간결한 도우미"])
+
+print("1. 로그인  2. 회원가입")
+choice = input("선택 (1 또는 2): ").strip()
+email = input("이메일: ").strip()
+password = input("비밀번호 (6자 이상): ").strip()
+
+try:
+    if choice == "2":
+        user_id = auth_sign_up(supabase, email, password)
+    else:
+        user_id = auth_sign_in(supabase, email, password)
+except AuthError as e:
+    print("로그인(가입)에 실패했어요:", e)
+    sys.exit()
+
+print("로그인했어요:", email)
 
 room = input("대화방 이름 (그냥 엔터를 치면 방1): ").strip()
 if room == "":
@@ -81,9 +101,10 @@ while True:
     print(f"(보낸 메시지 {len(to_send)}개, 입력 {in_tokens} Token, 출력 {out_tokens} Token)")
 
     try:
-        db_save_message(supabase, room, "user", question)
-        db_save_message(supabase, room, "assistant", answer)
+        db_save_message(supabase, user_id, room, "user", question)
+        db_save_message(supabase, user_id, room, "assistant", answer)
     except APIError as e:
         print("(경고) DB 저장에 실패했어요. 이 대화는 다음에 불러오지 못할 수 있어요:", e)
 
-print(f"\n대화를 마칩니다. 이 방의 메시지 개수: {len(messages)}")
+auth_sign_out(supabase)
+print(f"\n로그아웃하고 마칩니다. 이 방의 메시지 개수: {len(messages)}")
