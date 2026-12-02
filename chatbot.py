@@ -176,3 +176,23 @@ def ask_chain(llm, messages, system_prompt=""):
 
     usage = response.usage_metadata
     return response.text, usage["input_tokens"], usage["output_tokens"]
+
+def ask_chain_stream(llm, messages, system_prompt="", usage=None):
+    if system_prompt == "":
+        system_prompt = "당신은 도움이 되는 도우미입니다."
+
+    chain = chat_prompt | llm
+    full = None
+
+    for chunk in chain.stream({"system_prompt": system_prompt, "history": messages}):
+        if chunk.text != "":
+            yield chunk.text
+
+        if full is None:
+            full = chunk
+        else:
+            full = full + chunk
+
+    if usage is not None and full is not None:
+        usage["input_tokens"] = full.usage_metadata["input_tokens"]
+        usage["output_tokens"] = full.usage_metadata["output_tokens"]

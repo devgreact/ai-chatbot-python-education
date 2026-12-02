@@ -1,10 +1,17 @@
+from langchain_anthropic import ChatAnthropic
 import anthropic
 import streamlit as st
-from chatbot import add_message, calculate_cost, ask_claude_stream, personas, build_system_prompt
+from chatbot import add_message, calculate_cost, ask_claude_stream, personas, build_system_prompt, ask_chain_stream
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
 
 client = anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=st.secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
 
 st.title("AI Chat Studio Python")
 st.caption("Claude와 대화하는 챗봇입니다. 아래 입력창에 메시지를 입력해 대화를 시작해 보세요.")
@@ -24,6 +31,8 @@ if "total_output" not in st.session_state:
 with st.sidebar:
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
+    
+    engine = st.selectbox("엔진", ["Anthropic SDK", "LangChain"])
 
     st.header("내 정보와 자료")
     user_name = st.text_input("내 이름 (선택)")
@@ -61,11 +70,18 @@ if prompt:
 
         try:
             with st.chat_message("assistant"):
-                answer = st.write_stream(
-                    ask_claude_stream(
-                        client, st.session_state["messages"], system_prompt, usage=usage
-                    )
-                )
+                # answer = st.write_stream(
+                #     ask_claude_stream(
+                #         client, st.session_state["messages"], system_prompt, usage=usage
+                #     )
+                # )
+                if engine == "LangChain":
+                    stream = ask_chain_stream(llm, st.session_state.messages, system_prompt, usage=usage)
+                else:
+                    stream = ask_claude_stream(client, st.session_state.messages, system_prompt, usage=usage)
+
+                answer = st.write_stream(stream)
+
         except anthropic.AuthenticationError:
             error_message = "키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요."
         except anthropic.NotFoundError:
