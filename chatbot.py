@@ -196,3 +196,8 @@ def ask_chain_stream(llm, messages, system_prompt="", usage=None):
     if usage is not None and full is not None:
         usage["input_tokens"] = full.usage_metadata["input_tokens"]
         usage["output_tokens"] = full.usage_metadata["output_tokens"]
+
+def get_history(histories, session_id):
+    if session_id not in histories:
+        histories[session_id] = []
+    return histories[session_id]

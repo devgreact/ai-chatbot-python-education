@@ -1,57 +1,59 @@
-## 24. LangChain 스트리밍 + 배포 리허설
+## 25. Memory 원리
 
-> 브랜치: `24` / 학습 시간: 2.5시간
+> 브랜치: `25` / 학습 시간: 2시간
 
 ### 목표
 
-- LangChain의 `llm.stream()`으로 답을 조각 단위로 받습니다.
-- 체인(`prompt | llm`)에서도 `.stream()`을 쓰고, 파서가 있을 때와 없을 때 조각의 종류가 다른 것을 확인합니다.
-- 조각(`AIMessageChunk`)을 `+`로 이어 붙여 스트리밍 중에도 Token 사용량을 얻습니다.
-- `chatbot.py`에 `ask_chain_stream`을 만들어 웹 화면의 `st.write_stream`에 연결하고, 사이드바에서 엔진(Anthropic SDK / LangChain)을 바꿔 가며 비교합니다.
-- Streamlit Community Cloud에 배포하고 Secrets에 API 키를 넣는 과정을 리허설합니다.
+- Claude는 이전 대화를 스스로 기억하지 못하고, "기억"은 우리가 기록을 모아 두었다가 **매번 다시 보내는 것**임을 확인합니다.
+- 대화방 번호(`session_id`)별로 기록을 보관하는 보관함(딕셔너리)을 직접 만듭니다.
+- 보관함과 체인(`ask_chain`)을 연결해서 대화방 두 개를 오가며 **방마다 기억이 따로 있는 것**을 확인합니다.
+- 보관함 함수를 `chatbot.py`로 옮겨 여러 파일에서 가져다 씁니다.
+- 직접 만든 방식이 LangChain이 권하는 최신 방식(체크포인터 + `thread_id`)과 어떻게 대응되는지 이해합니다.
 
 ### 핵심 개념
 
-| 개념                      | 설명                                                                                                                                          |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `llm.stream(입력)`        | 답이 다 만들어진 뒤 한 번에 돌려주는 `invoke` 대신, 답을 조각 단위로 하나씩 내주는 제너레이터입니다. `for`문으로 꺼냅니다.                    |
-| `AIMessageChunk`          | `AIMessage`의 조각 버전입니다. 글은 `.text`로 꺼냅니다.                                                                                       |
-| `chain.stream(입력)`      | 체인도 `.stream()`으로 실행합니다. 입력은 `.invoke`와 같은 빈칸 값 딕셔너리입니다.                                                            |
-| 파서와 조각               | 파서가 있는 체인(`prompt \| llm \| StrOutputParser()`)은 조각이 글(`str`)로, 파서가 없는 체인(`prompt \| llm`)은 `AIMessageChunk`로 나옵니다. |
-| 조각 더하기               | `AIMessageChunk`끼리는 `+`로 더할 수 있고, 더하면 글이 이어 붙고 `usage_metadata`의 Token 수도 합쳐집니다.                                    |
-| `full = None` 시작        | 더할 대상이 없는 처음에는 `None`으로 시작하고, `if full is None:`이면 첫 조각을 그대로 넣습니다.                                              |
-| `ask_chain_stream`        | `ask_claude_stream`과 같은 모양(제너레이터 + `usage` 딕셔너리)의 LangChain 버전입니다. `st.write_stream`에 바로 넣을 수 있습니다.             |
-| 엔진 선택                 | 사이드바 `selectbox`로 두 방식을 바꿔 가며 같은 화면에서 비교합니다.                                                                          |
-| Streamlit Community Cloud | GitHub 저장소의 코드를 가져가 인터넷 주소로 실행해 주는 서비스입니다.                                                                         |
-| Secrets                   | 클라우드의 설정 화면에 `secrets.toml` 내용을 붙여넣어 API 키를 전달합니다. 저장소에는 올리지 않습니다.                                        |
+| 개념                                 | 설명                                                                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| 상태 없음 (stateless)                | Claude는 호출할 때마다 우리가 보낸 내용만 보고 답합니다. 이전 호출을 기억하지 못합니다.                       |
+| Memory(기억)                         | Claude가 기억하는 것이 아니라, 이전 대화(메시지 리스트)를 모아 두었다가 **매번 다시 보내 주는 것**입니다.     |
+| `session_id`                         | 대화방을 구분하는 이름표입니다. (예: `"방1"`, `"방2"`)                                                        |
+| 보관함                               | `{방 번호: 그 방의 메시지 리스트}` 모양의 딕셔너리입니다. 변수 이름은 `histories`입니다.                      |
+| `get_history(histories, session_id)` | 방 번호로 기록을 꺼냅니다. 처음 꺼내는 방이면 빈 리스트를 새로 만들어 줍니다.                                 |
+| `not in`                             | 딕셔너리의 키 중에 값이 **없으면** `True`입니다.                                                              |
+| `is`                                 | 두 값이 **같은 리스트 자체**인지 확인합니다.                                                                  |
+| `list(딕셔너리.keys())`              | 딕셔너리의 키들을 리스트로 만들어 보여 줍니다.                                                                |
+| `for 키 in 딕셔너리:`                | 딕셔너리를 `for`로 돌리면 키가 하나씩 나옵니다.                                                               |
+| `글[1:]`                             | 글자 1번 위치부터 끝까지 잘라 냅니다. (위치는 0부터 셉니다.)                                                  |
+| `글.startswith("/")`                 | 글이 `/`로 시작하면 `True`입니다.                                                                             |
+| 체크포인터 / `thread_id`             | LangChain이 권하는 최신 방식입니다. 우리가 만든 보관함이 체크포인터, `session_id`가 `thread_id`에 대응합니다. |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 24
+git switch -c 25
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 23
+On branch 24
 nothing to commit, working tree clean
-Switched to a new branch '24'
+Switched to a new branch '25'
   01
   ...
-  23
-* 24
+  24
+* 25
   main
 ```
 
-### 실습 2. `llm.stream()`: 답이 조각으로 나오는 것 보기
+### 실습 2. Claude는 기억하지 못한다: 기록 없이 vs 기록과 함께
 
-프로젝트 최상위 폴더에 `langchain_stream.py`를 만듭니다.
+프로젝트 최상위 폴더에 `memory_stateless.py`를 만듭니다. 두 호출의 마지막 질문은 똑같고, **앞에 기록이 있느냐 없느냐**만 다릅니다.
 
 ```python
-# LangChain 스트리밍 연습 (터미널 실습)
+# 기록을 안 보낼 때와 보낼 때 비교 (터미널 실습)
 
 import tomllib
 from langchain_anthropic import ChatAnthropic
@@ -65,207 +67,119 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 
-chunk_count = 0
-first_type = ""
+system_message = {
+    "role": "system",
+    "content": "당신은 간결한 도우미입니다. 모든 답은 한 문장으로 합니다.",
+}
 
-for chunk in llm.stream("파이썬 리스트를 세 문장으로 설명해 줘."):
-    if chunk_count == 0:
-        first_type = type(chunk).__name__
-
-    chunk_count = chunk_count + 1
-    print(chunk.text, end="", flush=True)
-
-print()
-print("조각 종류:", first_type)
-print("조각 개수:", chunk_count)
-```
-
-```bash
-python langchain_stream.py
-```
-
-예상 결과(답과 조각 개수는 실행마다 다릅니다):
-
-```text
-(세 문장의 설명이 타자 치듯 나옵니다)
-조각 종류: AIMessageChunk
-조각 개수: NN
-```
-
-- 브랜치 21의 `stream.text_stream`은 글만 내주었지만, LangChain은 조각 객체를 내주고 글은 `.text`로 꺼냅니다.
-- `print(..., end="", flush=True)`는 브랜치 20에서 배운 대로 줄바꿈 없이 바로 화면에 찍습니다.
-
-### 실습 3. 체인 스트리밍: 파서가 있을 때와 없을 때
-
-프로젝트 최상위 폴더에 `lc_stream_chain.py`를 만듭니다.
-
-```python
-# 체인 스트리밍: 파서가 있을 때와 없을 때 비교 (터미널 실습)
-
-import tomllib
-from langchain_anthropic import ChatAnthropic
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-llm = ChatAnthropic(
-    model="claude-haiku-5-5",
-    api_key=secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1000,
-)
-
-prompt = ChatPromptTemplate.from_messages([
-    ("system", "당신은 {role}입니다. 모든 답은 {count}문장으로 합니다."),
-    ("human", "{question}"),
+print("[1] 기록 없이 두 번째 질문만 보내기")
+response1 = llm.invoke([
+    system_message,
+    {"role": "user", "content": "내 이름이 뭐라고 했지?"},
 ])
+print("Claude:", response1.text)
 
-inputs = {"role": "파이썬 선생님", "count": 2, "question": "딕셔너리가 뭐야?"}
-
-chain_with_parser = prompt | llm | StrOutputParser()
-chain_without_parser = prompt | llm
-
-print("[파서가 있는 체인]")
-first_type = ""
-for chunk in chain_with_parser.stream(inputs):
-    if first_type == "":
-        first_type = type(chunk).__name__
-    print(chunk, end="", flush=True)
-print()
-print("조각 종류:", first_type)
-
-print("\n[파서가 없는 체인]")
-first_type = ""
-for chunk in chain_without_parser.stream(inputs):
-    if first_type == "":
-        first_type = type(chunk).__name__
-    print(chunk.text, end="", flush=True)
-print()
-print("조각 종류:", first_type)
+print("\n[2] 첫 대화 기록과 함께 보내기")
+history = [
+    {"role": "user", "content": "안녕, 내 이름은 지민이야."},
+    {"role": "assistant", "content": "안녕하세요, 지민 님!"},
+    {"role": "user", "content": "내 이름이 뭐라고 했지?"},
+]
+response2 = llm.invoke([system_message] + history)
+print("Claude:", response2.text)
 ```
 
 ```bash
-python lc_stream_chain.py
+python memory_stateless.py
 ```
 
 예상 결과(답은 실행마다 다릅니다):
 
 ```text
-[파서가 있는 체인]
-(두 문장의 설명이 조금씩 나옵니다)
-조각 종류: str
+[1] 기록 없이 두 번째 질문만 보내기
+Claude: (이름을 알려 주신 적이 없어서 알 수 없다는 취지의 답)
 
-[파서가 없는 체인]
-(두 문장의 설명이 조금씩 나옵니다)
-조각 종류: AIMessageChunk
+[2] 첫 대화 기록과 함께 보내기
+Claude: (지민이라는 답)
 ```
 
-- 파서가 있는 쪽은 조각이 이미 글이라 `chunk.text`가 아니라 `chunk`를 그대로 출력합니다.
-- `first_type == ""`이면 아직 첫 조각을 못 본 상태라는 뜻입니다.
+- `[system_message] + history`는 리스트 더하기입니다. 규칙(`system`)을 맨 앞에 붙입니다.
+- Memory는 Claude의 능력이 아니라 **우리가 기록을 보내 주는 일**입니다.
 
-### 실습 4. 스트리밍하면서 Token 사용량 얻기
+### 실습 3. 대화방별 기록 보관함 만들기
 
-조각은 `+`로 더할 수 있습니다. 조각을 받을 때마다 `full`에 더해 두고, 다 받은 뒤 `full.usage_metadata`를 읽습니다. 프로젝트 최상위 폴더에 `lc_stream_usage.py`를 만듭니다.
+프로젝트 최상위 폴더에 `memory_store.py`를 만듭니다. Claude를 호출하지 않으므로 비용이 들지 않습니다.
 
 ```python
-# 스트리밍하면서 Token 사용량 얻기 (터미널 실습)
+# 대화방별 기록 보관함 만들기 (Claude 호출 없음)
 
-import tomllib
-from langchain_anthropic import ChatAnthropic
-from langchain_core.prompts import ChatPromptTemplate
-from chatbot import calculate_cost
+from chatbot import add_message
 
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
+histories = {}
 
-llm = ChatAnthropic(
-    model="claude-haiku-5-5",
-    api_key=secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1000,
-)
 
-prompt = ChatPromptTemplate.from_messages([
-    ("system", "당신은 간결한 도우미입니다. 모든 답은 두 문장으로 합니다."),
-    ("human", "{question}"),
-])
+def get_history(histories, session_id):
+    if session_id not in histories:
+        histories[session_id] = []
+    return histories[session_id]
 
-chain = prompt | llm
 
-full = None
+print("처음 방 목록:", list(histories.keys()))
 
-for chunk in chain.stream({"question": "파이썬 튜플이 뭐야?"}):
-    print(chunk.text, end="", flush=True)
+history_a = get_history(histories, "방1")
+add_message(history_a, "user", "안녕, 내 이름은 지민이야.")
+add_message(history_a, "assistant", "안녕하세요, 지민 님!")
 
-    if full is None:
-        full = chunk
-    else:
-        full = full + chunk
+history_b = get_history(histories, "방2")
+add_message(history_b, "user", "영어 단어 apple 뜻이 뭐야?")
+
+print("방 목록:", list(histories.keys()))
+print("방1 메시지 수:", len(get_history(histories, "방1")))
+print("방2 메시지 수:", len(get_history(histories, "방2")))
+print("방1을 다시 꺼내면 같은 리스트인가?", get_history(histories, "방1") is history_a)
+print("방3 (처음 꺼냄) 메시지 수:", len(get_history(histories, "방3")))
+print("방 목록:", list(histories.keys()))
 
 print()
-
-usage = full.usage_metadata
-in_tokens = usage["input_tokens"]
-out_tokens = usage["output_tokens"]
-
-print("이어 붙인 전체 글이 위 답변과 같은가?", len(full.text) > 0)
-print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token, 비용 ${calculate_cost(in_tokens, out_tokens):.8f}")
+print("[방1 내용]")
+for message in get_history(histories, "방1"):
+    print(message["role"], ":", message["content"])
 ```
 
 ```bash
-python lc_stream_usage.py
+python memory_store.py
 ```
 
-예상 결과(답과 숫자는 실행마다 다릅니다):
+실행 결과(같은 로직을 실행해 확인한 출력):
 
 ```text
-(두 문장의 설명이 조금씩 나옵니다)
-이어 붙인 전체 글이 위 답변과 같은가? True
-입력 NN Token, 출력 NN Token, 비용 $0.0000NNNN
+처음 방 목록: []
+방 목록: ['방1', '방2']
+방1 메시지 수: 2
+방2 메시지 수: 1
+방1을 다시 꺼내면 같은 리스트인가? True
+방3 (처음 꺼냄) 메시지 수: 0
+방 목록: ['방1', '방2', '방3']
+
+[방1 내용]
+user : 안녕, 내 이름은 지민이야.
+assistant : 안녕하세요, 지민 님!
 ```
 
-- 가짜 조각 `안`(출력 Token 1)과 `녕`(출력 Token 9)을 더하면 글 `안녕`, 출력 Token 10이 되는 것을 확인했습니다.
-- 스트리밍이든 `invoke`든 같은 질문의 비용은 거의 같습니다.
+- 방3은 처음 꺼내는 순간 빈 리스트로 만들어져서 메시지 수가 `0`이고, 방 목록에 추가됩니다.
+- `is`가 `True`이면 방1을 다시 꺼내도 **같은 기록**이라는 뜻입니다.
 
-### 실습 5. 두뇌 파일에 `ask_chain_stream` 추가
+### 실습 4. 보관함 + 체인: 대화방 두 개로 대화하기
 
-`chatbot.py`의 **맨 끝**에 아래 코드를 추가합니다. 기존 코드는 건드리지 않습니다. (`chat_prompt`는 브랜치 23에서 만든 것입니다.) 브랜치 21의 `ask_claude_stream`과 같은 모양이라 `st.write_stream`에 바로 넣을 수 있습니다.
-
-```python
-def ask_chain_stream(llm, messages, system_prompt="", usage=None):
-    if system_prompt == "":
-        system_prompt = "당신은 도움이 되는 도우미입니다."
-
-    chain = chat_prompt | llm
-    full = None
-
-    for chunk in chain.stream({"system_prompt": system_prompt, "history": messages}):
-        if chunk.text != "":
-            yield chunk.text
-
-        if full is None:
-            full = chunk
-        else:
-            full = full + chunk
-
-    if usage is not None and full is not None:
-        usage["input_tokens"] = full.usage_metadata["input_tokens"]
-        usage["output_tokens"] = full.usage_metadata["output_tokens"]
-```
-
-- `if chunk.text != "":`는 글이 없는 빈 조각(Token 정보만 담긴 조각)을 화면에 내보내지 않으려는 것입니다.
-- `full is not None`은 조각이 하나도 안 온 경우 `full.usage_metadata`에서 오류가 나지 않도록 막습니다.
-- 같은 모양의 함수를 가짜 모델로 실행해 글 `안녕`, 입력 50, 출력 10이 나오는 것을 확인했습니다.
-
-프로젝트 최상위 폴더에 `lc_stream_chat.py`를 만들어 터미널에서 테스트합니다.
+보관함과 브랜치 23의 `ask_chain`을 연결합니다. 흐름은 매번 같습니다. **방 번호로 기록을 꺼내고 → 질문을 더하고 → Claude에게 보내고 → 답을 더합니다.** 프로젝트 최상위 폴더에 `memory_rooms.py`를 만듭니다. (아래는 실습 5에서 `get_history`를 `chatbot.py`로 옮긴 **최종 모양**입니다. 실습 4에서는 `from chatbot import ...` 줄에 `get_history`가 없고, 파일 안에 `get_history` 함수 정의가 있었습니다.)
 
 ```python
-# ask_chain_stream으로 이어서 대화하기 (터미널 실습)
+# 대화방 두 개로 기억이 분리되는 것 확인하기 (터미널 실습)
 
 import tomllib
 import anthropic
 from langchain_anthropic import ChatAnthropic
-from chatbot import add_message, ask_chain_stream, calculate_cost, personas, build_system_prompt
+from chatbot import add_message, ask_chain, get_history, personas, build_system_prompt
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
@@ -276,15 +190,15 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 
+histories = {}
+
 system_prompt = build_system_prompt(personas["간결한 도우미"])
+session_id = "방1"
 
-messages = []
-total_cost = 0
-
-print("스트리밍 체인 챗봇입니다. 끝내려면 '종료'를 입력하세요.")
+print("대화방 챗봇입니다. 방을 옮기려면 '/방이름', 끝내려면 '종료'를 입력하세요.")
 
 while True:
-    question = input("\n나: ").strip()
+    question = input(f"\n[{session_id}] 나: ").strip()
 
     if question == "종료":
         break
@@ -293,250 +207,199 @@ while True:
         print("질문이 비어 있어요. 다시 입력해 주세요.")
         continue
 
+    if question.startswith("/"):
+        new_id = question[1:].strip()
+        if new_id == "":
+            print("방 이름이 비어 있어요. 예: /방2")
+            continue
+        session_id = new_id
+        count = len(get_history(histories, session_id))
+        print(f"'{session_id}' 방으로 이동했어요. (쌓인 메시지 {count}개)")
+        continue
+
+    messages = get_history(histories, session_id)
     add_message(messages, "user", question)
 
-    usage = {}
-    answer = ""
-
     try:
-        print("Claude: ", end="", flush=True)
-        for text in ask_chain_stream(llm, messages, system_prompt, usage=usage):
-            print(text, end="", flush=True)
-            answer = answer + text
-        print()
+        answer, in_tokens, out_tokens = ask_chain(llm, messages, system_prompt)
     except anthropic.APIError as e:
         messages.pop()
-        print("\n오류가 발생했어요. 방금 질문은 취소됩니다.")
+        print("오류가 발생했어요. 방금 질문은 취소됩니다.")
         print("자세한 내용:", e)
         continue
 
     add_message(messages, "assistant", answer)
+    print("Claude:", answer)
+    print(f"(입력 {in_tokens} Token, 출력 {out_tokens} Token)")
 
-    cost = calculate_cost(usage["input_tokens"], usage["output_tokens"])
-    total_cost = total_cost + cost
-
-    print(f"이번 호출: 입력 {usage['input_tokens']} Token, 출력 {usage['output_tokens']} Token, 비용 ${cost:.8f}")
-    print(f"누적 비용: ${total_cost:.8f}")
-
-print(f"\n대화를 마칩니다. 쌓인 메시지 개수: {len(messages)}")
+print("\n대화방별 쌓인 메시지 개수:")
+for room in histories:
+    print(f"  {room}: {len(histories[room])}개")
 ```
 
 ```bash
-python lc_stream_chat.py
+python memory_rooms.py
 ```
 
-`안녕, 내 이름은 지민이야.` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
+`안녕, 내 이름은 지민이야.` → `/방2` → `내 이름이 뭐라고 했지?` → `/방1` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
 
-예상 결과(답과 숫자는 실행마다 다릅니다):
+예상 결과(답과 Token은 실행마다 다릅니다):
 
 ```text
-스트리밍 체인 챗봇입니다. 끝내려면 '종료'를 입력하세요.
+[방1] 나: 안녕, 내 이름은 지민이야.
+Claude: (두 문장 이내의 인사)
 
-나: 안녕, 내 이름은 지민이야.
-Claude: (글이 조금씩 나옵니다)
-이번 호출: 입력 NNN Token, 출력 NN Token, 비용 $0.0000NNNN
-누적 비용: $0.0000NNNN
+[방1] 나: /방2
+'방2' 방으로 이동했어요. (쌓인 메시지 0개)
 
-나: 내 이름이 뭐라고 했지?
-Claude: (지민이라는 답이 조금씩 나옵니다)
-이번 호출: 입력 NNN Token, 출력 NN Token, 비용 $0.0000NNNN
-누적 비용: $0.0000NNNN
+[방2] 나: 내 이름이 뭐라고 했지?
+Claude: (이름을 모른다는 취지의 답)
 
-나: 종료
+[방2] 나: /방1
+'방1' 방으로 이동했어요. (쌓인 메시지 2개)
 
-대화를 마칩니다. 쌓인 메시지 개수: 4
+[방1] 나: 내 이름이 뭐라고 했지?
+Claude: (지민이라는 답)
+
+대화방별 쌓인 메시지 개수:
+  방1: 4개
+  방2: 2개
 ```
 
-### 실습 6. 웹 화면에 연결: 엔진 선택
+- 같은 질문에 **방2는 모르고 방1은 안다**는 점이 핵심입니다. 기억은 방의 기록 전체를 매번 보내기 때문에 생기고, 방마다 기록이 따로이기 때문에 분리됩니다.
+- `question[1:]`은 `"/방2"`에서 `/`를 뺀 `"방2"`입니다.
 
-`streamlit_app.py`에서 **바뀌는 4곳**입니다. (이 파일의 나머지 부분은 브랜치 21과 같습니다.)
+### 실습 5. 보관함 함수를 두뇌 파일로 옮기기
 
-**변경 1.** 맨 위 `import` 줄들 사이에 한 줄을 추가하고, `from chatbot import ...` 줄의 이름 목록 끝에 `ask_chain_stream`을 추가합니다.
+같은 함수가 여러 파일에 있으면 고칠 때 모두 고쳐야 하므로, `chatbot.py` **맨 끝**에 한 번만 추가하고 `import`로 가져옵니다. 기존 코드는 건드리지 않습니다.
 
 ```python
-from langchain_anthropic import ChatAnthropic
+def get_history(histories, session_id):
+    if session_id not in histories:
+        histories[session_id] = []
+    return histories[session_id]
 ```
 
-**변경 2.** `client = anthropic.Anthropic(...)` 줄 바로 아래에 추가합니다.
-
-```python
-llm = ChatAnthropic(
-    model="claude-haiku-5-5",
-    api_key=st.secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1000,
-)
-```
-
-**변경 3.** 첫 번째 사이드바 블록에서 페르소나 `selectbox` 바로 아래에 추가합니다. (`with st.sidebar:` 블록 안이므로 들여쓰기를 페르소나 줄과 똑같이 맞춥니다.)
-
-```python
-    engine = st.selectbox("엔진", ["Anthropic SDK", "LangChain"])
-```
-
-**변경 4.** `answer = st.write_stream(ask_claude_stream(client, st.session_state.messages, system_prompt, usage=usage))` 줄을 아래 6줄로 바꿉니다. 이 줄은 `with st.chat_message("assistant"):` 안에 있으므로, 새 줄들도 같은 들여쓰기로 맞춥니다.
-
-```python
-if engine == "LangChain":
-    stream = ask_chain_stream(llm, st.session_state.messages, system_prompt, usage=usage)
-else:
-    stream = ask_claude_stream(client, st.session_state.messages, system_prompt, usage=usage)
-
-answer = st.write_stream(stream)
-```
-
-- 기존 오류 처리(`except anthropic....`)는 고치지 않습니다. LangChain의 오류는 anthropic 오류의 한 종류라서 같은 `except`에 잡힙니다.
-- 엔진 선택 위젯은 `if prompt:`보다 **먼저** 만들어져야 합니다.
+그리고 `memory_rooms.py`의 `from chatbot import ...` 줄에 `get_history`를 추가하고, 파일 안의 같은 함수 정의는 지웁니다. (위 실습 4의 최종 코드가 그 모양입니다.)
 
 ```bash
-streamlit run streamlit_app.py
+python -c "from chatbot import get_history; h = {}; get_history(h, 'a'); print(h)"
+python memory_rooms.py
 ```
 
-1. 엔진이 `Anthropic SDK`인 상태로 `안녕, 내 이름은 지민이야.`를 질문합니다.
-2. 엔진을 `LangChain`으로 바꾸고 `내 이름이 뭐라고 했지?`를 질문합니다.
-3. 사이드바의 Token과 비용이 두 엔진 모두에서 올라가는지 확인합니다.
+두 번째 명령은 바로 `종료`를 입력합니다. API를 호출하지 않아서 비용이 들지 않습니다.
 
-예상 결과: 두 엔진 모두 스트리밍으로 답하고, 이전 대화를 기억하며, 비용이 누적됩니다. 엔진을 바꿔도 대화 기록은 유지됩니다.
-
-#### 질문과 답변
-
-**Q. 변경 4의 코드에서 `messages`가 정의되지 않았다(`"messages" is not defined`)는 오류가 납니다.**
-
-A. 이 파일에서 대화 기록은 `messages`라는 변수가 아니라 `st.session_state.messages`에 들어 있기 때문입니다. `st.session_state`는 화면이 다시 실행되어도 값이 남는 저장 공간이고, 그 안의 `messages` 항목이 대화 기록입니다. `ask_claude_stream`, `ask_chain_stream` 두 줄 모두 `messages` 자리에 `st.session_state.messages`를 넣어야 합니다. 어떤 이름을 써야 할지 모르겠으면, 바꾸기 전 원래 줄에서 `client,` 뒤에 쓰여 있던 값을 그대로 쓰면 됩니다.
-
-### 실습 7. 배포 준비 점검
-
-Streamlit Community Cloud는 GitHub 저장소의 파일을 가져가 실행합니다. 그래서 필요한 라이브러리는 `requirements.txt`에, 비밀 파일은 저장소 밖에 있어야 합니다.
-
-```bash
-cat requirements.txt
-cat .gitignore
-git ls-files | grep -E "secrets|\.env|chat_history|\.venv"
-git check-ignore -v .streamlit/secrets.toml chat_history.json .venv
-pip list | grep -iE "^(streamlit|anthropic|langchain-anthropic|langchain-core) "
-```
-
-실제 결과:
+예상 결과:
 
 ```text
-streamlit
-anthropic
-langchain-anthropic
+{'a': []}
 ```
 
-- `.gitignore`에 `.venv/`, `.env`, `.streamlit/secrets.toml`, `chat_history.json`이 들어 있습니다.
-- `git ls-files | grep ...`는 **아무것도 출력하지 않았습니다.** 비밀 파일이 Git에 올라가 있지 않다는 뜻입니다.
-- `git check-ignore -v`는 세 경로가 각각 `.gitignore`의 어느 줄 때문에 무시되는지 보여 줍니다.
-- 잘 돌아간 버전 기록: anthropic 2.15.0, langchain-anthropic 1.7.13, langchain-core 1.8.5, streamlit 1.67.0
+```text
+대화방 챗봇입니다. 방을 옮기려면 '/방이름', 끝내려면 '종료'를 입력하세요.
 
-### 실습 8. Streamlit Community Cloud 배포
+[방1] 나: 종료
 
-먼저 키 노출을 점검하고 코드를 GitHub에 올립니다.
-
-```bash
-grep -rnE "sk-ant-[A-Za-z0-9_-]{20,}" *.py README.md requirements.txt
-git add .
-git commit -m "24: LangChain 스트리밍, ask_chain_stream, 웹 화면 엔진 선택"
-git push -u origin 24
+대화방별 쌓인 메시지 개수:
 ```
 
-첫 명령은 아무것도 출력되지 않아야 합니다. 그다음 `share.streamlit.io`에서 배포합니다.
+### 직접 만든 방식과 최신 방식
 
-1. GitHub 계정으로 로그인하고 오른쪽 위 **Create app**을 누릅니다.
-2. `Yup, I have an app`을 누르고 아래 값을 입력합니다.
+원래 계획은 LangChain의 `InMemoryChatMessageHistory`를 쓰는 것이었지만, 같은 환경(langchain-core 1.8.5)에서 실행해 보니 이 클래스는 **1.6.4부터 deprecated(사용 중단 예고)이고 2.0.0에서 제거될 예정**이라는 경고가 나와서 쓰지 않았습니다. 대신 원리를 직접 만들어 보았습니다.
 
-| 항목           | 값                                      |
-| -------------- | --------------------------------------- |
-| Repository     | `devgreact/ai-chatbot-python-education` |
-| Branch         | `24`                                    |
-| Main file path | `streamlit_app.py`                      |
+LangChain의 [짧은 기억(short-term memory) 문서](https://docs.langchain.com/oss/python/langchain/short-term-memory)가 권하는 방식은 에이전트에 체크포인터와 `thread_id`를 주어 스레드마다 대화 기록을 따로 보존하는 것입니다. 우리가 만든 것과 이렇게 대응됩니다.
 
-3. **Advanced settings**에서 Python 버전(기본값 3.12)을 확인하고, **Secrets** 칸에 `.streamlit/secrets.toml`의 내용(`ANTHROPIC_API_KEY = "..."`)을 붙여넣은 뒤 **Save**를 누릅니다.
-4. **Deploy**를 누르고 몇 분 기다립니다.
-5. 배포된 주소에서 두 엔진으로 질문하고, 스트리밍과 기억, 비용 누적을 확인합니다.
+| 우리가 만든 것                | 최신 방식                                                                              | 설명                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `histories` 딕셔너리          | 체크포인터 (checkpointer)                                                              | 상태를 스레드별로 보존해서 나중에 이어 갈 수 있게 합니다. |
+| `session_id`                  | `thread_id`                                                                            | 같은 ID는 기록을 공유하고, 다른 ID는 분리됩니다.          |
+| `messages` 리스트             | 상태(state)의 `messages`                                                               | 대화 기록이 들어 있는 곳입니다.                           |
+| 매번 기록 전체를 직접 보냄    | 체크포인터가 자동으로 불러와서 보냄                                                    | 원리는 같습니다.                                          |
+| 프로그램을 끄면 기록이 사라짐 | 개발용 `InMemorySaver`도 같고, 운영에서는 DB 기반 저장소(`PostgresSaver` 등)를 씁니다. | 문서의 안내입니다.                                        |
 
-참고 문서: [앱 배포하기](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy), [Secrets 관리](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management), [GitHub 계정 연결](https://docs.streamlit.io/deploy/streamlit-community-cloud/get-started/connect-your-github-account)
-
-주의할 점:
-
-- Secrets에 넣은 키는 **채팅이나 README에 붙여넣지 않습니다.** 저장소에는 `secrets.toml`을 올리지 않습니다.
-- 배포된 주소를 아는 사람은 누구나 챗봇을 쓸 수 있고, 비용은 키 주인에게 청구됩니다. 리허설이 끝나면 앱을 삭제하거나 Anthropic 콘솔에서 사용 한도를 낮게 설정합니다.
-- 배포 화면에서 **세 칸이 모두 빨간색**(`This repository does not exist`, `This branch does not exist`, `This file does not exist`)이 나오면 브랜치나 파일 문제가 아니라 저장소를 못 찾는 것입니다. 저장소가 **비공개(Private)** 이면 클라우드에 비공개 저장소 접근 권한을 추가해야 합니다. 왼쪽 위 GitHub 사용자 이름 → Settings → Linked accounts → Source control의 `Connect here` → `Authorize streamlit` 순서입니다. 로그인한 GitHub 계정이 저장소 주인 계정인지도 확인합니다.
+- 최신 방식은 `langchain`과 `langgraph` 패키지가 필요해서 **브랜치 40(LangGraph)** 에서 다룹니다. 최신 방식의 코드는 아직 직접 실행해 보지 않았습니다.
+- 기록을 DB에 저장하는 일은 **브랜치 27~29**, 기록이 너무 길어질 때 줄이는 일은 **브랜치 26**에서 합니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                                                              | 원인과 해결                                                                                                                                                                                        |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"messages" is not defined`                                                       | 대화 기록 변수 이름이 다릅니다. `st.session_state.messages`를 씁니다.                                                                                                                              |
-| 배포 화면의 `This repository does not exist` (브랜치·파일도 빨간색)               | 저장소를 못 찾는 상태입니다. 비공개 저장소 접근 권한(Linked accounts → Connect here → Authorize streamlit)과 로그인한 GitHub 계정을 확인합니다. 배포하려면 저장소에 대한 관리자 권한이 필요합니다. |
-| 배포 로그에 `ModuleNotFoundError`                                                 | `requirements.txt`에 라이브러리가 빠졌습니다. 저장소에 올라간 `requirements.txt`를 확인하고 다시 push합니다.                                                                                       |
-| 배포된 앱에서 키 오류 (`KeyError`, 인증 오류)                                     | Secrets 내용이 `ANTHROPIC_API_KEY = "..."` 모양인지 확인합니다. 배포 후 수정은 앱 설정의 `View or update your secrets`에서 합니다. 바로 적용되지 않으면 앱을 재시작합니다.                         |
-| `NameError: name 'ask_chain_stream' is not defined`                               | `streamlit_app.py`의 `from chatbot import ...` 줄에 `ask_chain_stream`을 추가하지 않았습니다.                                                                                                      |
-| `NameError: name 'engine' is not defined`                                         | 사이드바의 엔진 `selectbox`를 만들지 않았거나 `if prompt:`보다 아래에 있습니다.                                                                                                                    |
-| 스트리밍 중 `AttributeError: 'NoneType' object has no attribute 'usage_metadata'` | `full`이 `None`인 채로 읽었습니다. `full is not None` 확인이 빠졌습니다.                                                                                                                           |
-| 인증·모델·한도 오류                                                               | 브랜치 15 오류표를 확인합니다.                                                                                                                                                                     |
+| 증상                                            | 원인과 해결                                                                                                      |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ImportError: cannot import name 'get_history'` | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                  |
+| `NameError: name 'get_history' is not defined`  | `memory_rooms.py`의 `from chatbot import ...` 줄에 `get_history`가 빠졌습니다.                                   |
+| 방1로 돌아와도 이름을 모름                      | `histories`를 `while` 안에서 `{}`로 다시 만들고 있습니다. `histories = {}`는 반복문 **밖**에서 한 번만 만듭니다. |
+| 방2에서도 이름을 앎                             | 방을 옮기지 않았거나(`/방2` 입력 확인), 방 이름을 `session_id`에 넣지 않았습니다.                                |
+| `KeyError`                                      | `histories["방1"]`처럼 직접 꺼냈는데 아직 없는 방입니다. `get_history`로 꺼내면 없을 때 새로 만들어 줍니다.      |
+| `/`만 입력했더니 안내가 나옴                    | 정상입니다. 방 이름이 비어 있으면 안내하고 이동하지 않습니다.                                                    |
+| 같은 질문인데 방1 기록이 두 번 쌓임             | 질문을 `add_message`로 더하는 줄이 두 번 실행되고 있지 않은지 확인합니다.                                        |
+| 인증·모델·한도 오류                             | 브랜치 15 오류표를 확인합니다.                                                                                   |
 
 ### 확인 문제
 
-**문제 1.** `llm.invoke(...)`와 `llm.stream(...)`의 차이는 무엇입니까?
+**문제 1.** Claude가 이전 대화를 "기억"하는 것처럼 보이는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`invoke`는 답이 다 완성된 뒤 한 번에 돌려주고, `stream`은 답을 조각(`AIMessageChunk`) 단위로 하나씩 내주는 제너레이터입니다. `for`문으로 꺼내며 화면에 바로 보여 줄 수 있습니다.
+Claude가 기억하는 것이 아니라, 우리가 이전 대화를 메시지 리스트로 모아 두었다가 **매번 다시 보내 주기 때문**입니다. 기록 없이 보내면 Claude는 앞의 내용을 모릅니다.
 
 </details>
 
-**문제 2.** 체인에 `StrOutputParser`가 있을 때와 없을 때 `.stream()`이 내주는 조각의 종류는 각각 무엇입니까?
+**문제 2.** `session_id`를 쓰는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-파서가 있으면 글(`str`), 없으면 `AIMessageChunk`입니다. 파서가 없을 때 글은 `chunk.text`로 꺼냅니다.
+대화방이 여러 개일 때 방마다 기록을 따로 보관하고 꺼내기 위해서입니다. 방 번호가 같으면 같은 기록을 이어 쓰고, 다르면 서로 섞이지 않습니다.
 
 </details>
 
-**문제 3.** 스트리밍 중에 Token 사용량을 얻으려면 어떻게 합니까?
+**문제 3.** `get_history`가 방 번호가 처음 나온 경우에 하는 일은 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-조각(`AIMessageChunk`)은 `+`로 더할 수 있습니다. 조각을 받을 때마다 `full = full + chunk`로 이어 붙이고, 다 받은 뒤 `full.usage_metadata`에서 입력·출력 Token을 읽습니다. 처음에는 `full = None`으로 시작하고 `if full is None:`일 때 첫 조각을 그대로 넣습니다.
+`session_id not in histories`가 `True`이므로 그 방의 빈 리스트(`[]`)를 새로 만들어 `histories`에 넣고, 그 리스트를 돌려줍니다.
 
 </details>
 
-**문제 4.** `ask_chain_stream`이 `ask_claude_stream`과 같은 모양이어서 좋은 점은 무엇입니까?
+**문제 4.** 아래 코드의 결과는 무엇입니까?
+
+```python
+"/방2"[1:]
+```
 
 <details>
 <summary>정답 보기</summary>
 
-둘 다 제너레이터이고 `usage` 딕셔너리에 Token을 담아 주므로, 웹 화면에서 `st.write_stream(...)`에 넣는 함수만 바꾸면 나머지 코드(오류 처리, 비용 계산)를 고치지 않고 엔진을 바꿀 수 있습니다.
+`"방2"`입니다. `[1:]`은 글자 1번 위치(`/`는 0번)부터 끝까지 잘라 냅니다.
 
 </details>
 
-**문제 5.** 배포할 때 `secrets.toml`을 GitHub에 올리지 않고 API 키를 클라우드에 전달하려면 어떻게 합니까?
+**문제 5.** 같은 함수를 여러 파일에 각각 적지 않고 `chatbot.py`에 한 번만 두는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-배포 화면의 Advanced settings에 있는 **Secrets** 칸에 `secrets.toml`의 내용을 붙여넣고 Save를 누릅니다. 코드는 로컬에서와 똑같이 `st.secrets["ANTHROPIC_API_KEY"]`로 읽습니다. 배포 후 수정은 앱 설정의 `View or update your secrets`에서 합니다.
+고칠 때 한 곳만 고치면 되기 때문입니다. 같은 함수가 여러 파일에 있으면 하나만 고치고 나머지를 빼먹는 실수가 생깁니다. 다른 파일에서는 `import`로 가져와 씁니다.
 
 </details>
 
-**문제 6.** 배포된 챗봇을 리허설이 끝난 뒤에도 그대로 두면 어떤 위험이 있습니까?
+**문제 6.** 이번 브랜치에서 만든 `histories`는 프로그램을 끄면 어떻게 되며, 어느 브랜치에서 해결합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-주소를 아는 사람은 누구나 챗봇을 쓸 수 있고, 그 비용은 Secrets에 넣은 API 키의 주인에게 청구됩니다. 리허설이 끝나면 앱을 삭제하거나, Anthropic 콘솔에서 사용 한도를 낮게 설정합니다.
+변수(메모리)에만 있으므로 프로그램을 끄면 모두 사라집니다. 기록을 DB에 저장해서 다시 불러오는 일은 브랜치 27~29에서 합니다.
 
 </details>
 
 ### 핵심 정리
 
-- `llm.stream()`과 `chain.stream()`은 답을 조각 단위로 내주는 제너레이터입니다. 글은 `.text`로 꺼냅니다.
-- 파서가 있으면 조각이 글(`str`), 없으면 `AIMessageChunk`입니다.
-- `AIMessageChunk`는 `+`로 이어 붙일 수 있고, 이어 붙이면 `usage_metadata`로 Token 수를 얻습니다.
-- `ask_chain_stream`은 `ask_claude_stream`과 같은 모양이라 `st.write_stream`에 바로 넣을 수 있고, 사이드바 `selectbox`로 엔진을 바꿔 비교합니다.
-- 배포는 코드를 GitHub에 push → Community Cloud에서 저장소, 브랜치, 파일 경로 지정 → Secrets에 키 입력 순서로 합니다. 비밀 파일은 저장소에 올리지 않습니다.
-- 배포된 앱은 주소를 아는 누구나 쓸 수 있으니 리허설 뒤 삭제하거나 사용 한도를 걸어 둡니다.
-- 다음 브랜치(25)에서는 Memory의 원리를 배웁니다.
+- Claude는 상태가 없습니다. "기억"은 이전 대화를 모아 두었다가 **매번 다시 보내는 것**입니다.
+- 대화방별 기록은 `{session_id: 메시지 리스트}` 딕셔너리(보관함)에 두고, `get_history`로 꺼냅니다. 처음 꺼내는 방은 빈 리스트로 만들어 줍니다.
+- 한 번의 대화는 **기록 꺼내기 → 질문 더하기 → 전체 보내기 → 답 더하기** 순서입니다.
+- 방마다 기록이 따로이므로 방2는 모르는 내용을 방1은 압니다.
+- 보관함 함수는 `chatbot.py`에 한 번만 두고 `import`로 가져옵니다.
+- 직접 만든 보관함은 LangChain 최신 방식의 체크포인터, `session_id`는 `thread_id`에 대응합니다. 최신 방식은 브랜치 40(LangGraph)에서 다룹니다.
+- 지금 보관함은 프로그램을 끄면 사라집니다. 기록 줄이기는 브랜치 26, DB 저장은 브랜치 27~29에서 합니다.
+- 다음 브랜치(26)에서는 기록 제한(너무 길어진 기록 줄이기)과 새 대화를 다룹니다.
