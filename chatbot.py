@@ -147,3 +147,14 @@ def ask_claude_stream(client, messages, system_prompt="", usage=None):
             final_message = stream.get_final_message()
             usage["input_tokens"] = final_message.usage.input_tokens
             usage["output_tokens"] = final_message.usage.output_tokens
+
+def ask_langchain(llm, messages, system_prompt=""):
+    if system_prompt == "":
+        full_messages = messages
+    else:
+        full_messages = [{"role": "system", "content": system_prompt}] + messages
+
+    response = llm.invoke(full_messages)
+
+    usage = response.usage_metadata
+    return response.text, usage["input_tokens"], usage["output_tokens"]
