@@ -122,3 +122,28 @@ def build_system_prompt(base_prompt, user_name="", reference=""):
         )
 
     return "\n\n".join(parts)
+
+def ask_claude_stream(client, messages, system_prompt="", usage=None):
+    if system_prompt == "":
+        stream_manager = client.messages.stream(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            messages=messages,
+        )
+    else:
+        stream_manager = client.messages.stream(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            system=system_prompt,
+            messages=messages,
+        )
+
+    with stream_manager as stream:
+        for text in stream.text_stream:
+            yield text
+
+        # 스트리밍이 끝난 뒤에 완성된 응답에서 Token 수를 꺼내 usage에 채워 넣습니다.
+        if usage is not None:
+            final_message = stream.get_final_message()
+            usage["input_tokens"] = final_message.usage.input_tokens
+            usage["output_tokens"] = final_message.usage.output_tokens

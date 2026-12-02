@@ -1,595 +1,501 @@
-## 19. Context Engineering
+## 20. Generator/yield
 
-> 브랜치: `19` / 학습 시간: 2.5시간
+> 브랜치: `20` / 학습 시간: 2시간
 
 ### 목표
 
-- 컨텍스트(Claude가 한 번 답할 때 눈앞에 놓고 보는 모든 재료)가 무엇으로 이루어지는지 이해합니다.
-- Claude가 **스스로 알 수 없는 정보**(현재 시각, 사용자 이름, 우리 자료)를 우리가 컨텍스트에 넣어 주는 방법을 익힙니다.
-- "자료에 없으면 모른다고 답하라"는 규칙이 왜 필요한지 실험합니다.
-- 컨텍스트에 넣는 자료가 길어질수록 **입력 Token과 비용이 얼마나 늘어나는지** 숫자로 확인합니다.
-- 재료들을 하나의 `system` 글로 조립하는 함수를 만들고 웹 챗봇에 연결합니다.
+- `return`(결과를 한 번에)과 `yield`(결과를 조금씩)의 차이를 이해합니다.
+- 글자를 하나씩 흘려보내는 Generator를 직접 만들어 스트리밍의 모양을 재현합니다.
+- Claude의 답을 **쓰는 대로 조각조각** 받는 Generator 함수 `ask_claude_stream`을 만듭니다.
+- 스트리밍으로 받아도 입력·출력 Token과 비용을 구하는 방법을 익힙니다.
+- 스트리밍 도중 오류가 나도 프로그램이 죽지 않도록 `try`/`except`를 올바른 위치에 씁니다.
 
 ### 핵심 개념
 
-| 개념                             | 설명                                                                                                                             |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| 컨텍스트(context)                | 한 번의 호출에서 Claude가 보는 전체 재료입니다. `system` 프롬프트, 지난 대화(`messages`), 지금 질문이 모두 포함됩니다.           |
-| Context Engineering              | 컨텍스트에 **무엇을 넣고, 무엇을 빼고, 어떻게 배치할지** 설계하는 일입니다.                                                      |
-| 스스로 알 수 없는 정보           | Claude에게는 실시간 시계가 없고, 사용자가 누구인지, 우리 회사·학원 자료가 무엇인지도 모릅니다. 우리 프로그램이 넣어 줘야 합니다. |
-| 자료 넣기                        | 자료를 `system`에 붙여 넣으면 그것을 보고 답할 수 있습니다. 자료가 짧을 때만 쓰는 방법입니다.                                    |
-| "모르면 모른다고" 규칙           | 규칙이 없으면 자료에 없는 내용을 지어낼 위험이 있고 답이 일정하지 않습니다. 규칙을 명시하고 여러 번 확인합니다.                  |
-| 입력 Token 비용                  | 자료와 `system`은 질문할 때마다 통째로 다시 전송되어 입력 Token으로 청구됩니다.                                                  |
-| `build_system_prompt`            | 성격, 현재 시각, 사용자 이름, 자료를 하나의 `system` 글로 조립하는 함수입니다. 비어 있는 재료는 뺍니다.                          |
-| `"\n\n".join(리스트)`            | 리스트의 글들을 빈 줄 하나(`\n\n`)로 이어 붙여 하나의 글로 만듭니다. `\n`은 줄바꿈 기호입니다.                                   |
-| `"글" * 횟수`                    | 글에 정수를 곱하면 그만큼 반복됩니다. 예: `"가나" * 3`은 `"가나가나가나"`입니다.                                                 |
-| `st.text_input` / `st.text_area` | 한 줄 / 여러 줄 입력칸을 그리고 **입력된 글**을 돌려줍니다. 비어 있으면 `""`입니다.                                              |
-| `st.warning`                     | 노란 경고 상자를 그립니다.                                                                                                       |
+| 개념                          | 설명                                                                                                                                |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `return`                      | 함수가 모든 일을 끝낸 뒤 결과를 **한 번에** 돌려주고 끝납니다.                                                                      |
+| `yield`                       | 결과를 **하나 내보내고 그 자리에서 멈춥니다.** 받는 쪽이 다음 것을 요청하면 이어서 실행합니다.                                      |
+| Generator 함수                | 함수 안에 `yield`가 하나라도 있는 함수입니다. `for`로 돌리면 `yield`가 내보내는 값을 하나씩 받습니다.                               |
+| 늦은 실행                     | Generator 함수는 부르는 순간에는 아무 일도 하지 않고, `for`로 하나씩 꺼낼 때 실행됩니다.                                            |
+| 스트리밍                      | 답이 다 끝날 때까지 기다리지 않고 **쓰는 대로 조각조각** 받아 화면에 바로 보여 주는 방식입니다.                                     |
+| `time.sleep(초)`              | 프로그램을 잠시 멈춥니다. 글자가 천천히 나타나는 효과에 씁니다.                                                                     |
+| `print(글, end="")`           | 줄바꿈 없이 이어서 출력합니다.                                                                                                      |
+| `print(글, flush=True)`       | 출력을 모아 두지 않고 바로 화면에 내보냅니다.                                                                                       |
+| `client.messages.stream(...)` | `create`와 같은 인자를 받지만 답을 조각조각 받는 스트리밍 호출입니다.                                                               |
+| `stream.text_stream`          | Claude가 쓰는 글을 조각(글 덩어리) 단위로 내보냅니다. 한 조각은 한 글자일 수도, 몇 글자일 수도 있습니다.                            |
+| `with 무언가 as 이름:`        | 블록 안에서 쓰고 블록이 끝나면 알아서 정리(연결 닫기)합니다.                                                                        |
+| `stream.get_final_message()`  | 스트리밍이 다 끝난 뒤 완성된 전체 응답을 돌려줍니다. `.usage`에 Token 수가 있습니다.                                                |
+| `None`                        | "아무 값도 없음"을 뜻하는 값입니다. `usage=None`은 인자를 안 넘겨도 되게 하는 기본값으로 씁니다.                                    |
+| `is not None`                 | 값이 `None`이 아닌지 검사합니다.                                                                                                    |
+| 딕셔너리로 값 돌려받기        | 받는 쪽이 빈 딕셔너리를 만들어 함수에 넘기면, 함수가 그 안을 채워 줍니다. `yield`로는 내보낼 수 없는 끝난 뒤의 값을 받을 때 씁니다. |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 19
+git switch -c 20
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 18
+On branch 19
 nothing to commit, working tree clean
-Switched to a new branch '19'
+Switched to a new branch '20'
   01
   ...
-  18
-* 19
+  19
+* 20
   main
 ```
 
-### 실습 2. Claude가 모르는 정보: 현재 시각 넣어 주기
+### 실습 2. return과 yield의 차이
 
-먼저 `get_now_text()`(브랜치 11)가 돌려주는 모양을 확인합니다.
-
-```bash
-python -c "from chatbot import get_now_text; print(get_now_text())"
-```
-
-```text
-2026-12-01 14:30:05
-```
-
-(시각은 지금 시각입니다.) 프로젝트 최상위 폴더에 `context_test.py`를 만듭니다.
+프로젝트 최상위 폴더에 `gen_basic.py`를 만듭니다. 값을 **언제 만드는지**가 보이도록 `print("준비: ...")`를 넣었습니다.
 
 ```python
-# 컨텍스트에 날짜를 넣었을 때 달라지는 답 (터미널 실습)
+# return과 yield의 차이 (터미널 실습)
 
-import tomllib
-import anthropic
-from chatbot import add_message, ask_claude, get_now_text
+def count_with_return():
+    print("준비: 1, 2, 3을 모두 만들었습니다")
+    return [1, 2, 3]
 
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
 
-client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+def count_with_yield():
+    print("준비: 1을 만들었습니다")
+    yield 1
+    print("준비: 2를 만들었습니다")
+    yield 2
+    print("준비: 3을 만들었습니다")
+    yield 3
 
-question = "오늘 날짜가 며칠이야? 날짜만 한 줄로 답해 줘."
 
-system_prompts = ["", "현재 시각은 " + get_now_text() + "입니다."]
-labels = ["컨텍스트 없음", "시각을 넣어 줌"]
+print("--- return ---")
+for number in count_with_return():
+    print("받음:", number)
 
-for index in range(len(system_prompts)):
-    messages = []
-    add_message(messages, "user", question)
-
-    answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompts[index])
-
-    print("\n----------------------------------------")
-    print(f"[{labels[index]}] 질문: {question}")
-    print("답변:", answer)
-    print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+print("\n--- yield ---")
+for number in count_with_yield():
+    print("받음:", number)
 ```
 
 ```bash
-python context_test.py
-```
-
-예상 결과(답은 실행마다 다릅니다):
-
-```text
-----------------------------------------
-[컨텍스트 없음] 질문: 오늘 날짜가 며칠이야? 날짜만 한 줄로 답해 줘.
-답변: (날짜를 알 수 없다고 하거나, 맞지 않을 수 있는 날짜)
-입력 NN Token, 출력 NN Token
-
-----------------------------------------
-[시각을 넣어 줌] 질문: 오늘 날짜가 며칠이야? 날짜만 한 줄로 답해 줘.
-답변: (system에 넣어 준 날짜)
-입력 NN Token, 출력 NN Token
-```
-
-Claude는 실시간 시계가 없으므로 오늘 날짜는 우리가 `system`에 넣어 줘야 정확합니다.
-
-### 실습 3. 자료를 컨텍스트에 넣고 답하게 하기
-
-프로젝트 최상위 폴더에 `context_docs.py`를 만듭니다. (자료는 실습용으로 지어낸 가상의 학원 안내입니다.)
-
-```python
-# 자료를 컨텍스트에 넣고 답하게 하기 (터미널 실습)
-
-import tomllib
-import anthropic
-from chatbot import add_message, ask_claude
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
-
-document = """그린 코딩 학원 안내
-- 수업 시간: 평일 저녁 7시부터 9시 30분까지
-- 휴무일: 일요일과 공휴일
-- 수강료: 한 달에 20만 원
-- 주차: 건물 주차장은 없고, 근처 공영주차장을 이용합니다."""
-
-system_prompt = """당신은 그린 코딩 학원의 안내 도우미입니다.
-규칙:
-1. 아래 [자료]에 있는 내용만 근거로 답합니다.
-2. 자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.
-3. 답은 한두 문장으로 합니다.
-
-[자료]
-""" + document
-
-questions = [
-    "일요일에도 수업해요?",
-    "수강료가 얼마예요?",
-    "환불 규정이 어떻게 돼요?",
-]
-
-for question in questions:
-    messages = []
-    add_message(messages, "user", question)
-
-    answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompt)
-
-    print("\n----------------------------------------")
-    print("질문:", question)
-    print("답변:", answer)
-    print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
-```
-
-```bash
-python context_docs.py
-```
-
-예상 결과(답은 실행마다 다릅니다):
-
-```text
-----------------------------------------
-질문: 일요일에도 수업해요?
-답변: (일요일은 휴무라는 내용)
-입력 NNN Token, 출력 NN Token
-
-----------------------------------------
-질문: 수강료가 얼마예요?
-답변: (한 달에 20만 원이라는 내용)
-입력 NNN Token, 출력 NN Token
-
-----------------------------------------
-질문: 환불 규정이 어떻게 돼요?
-답변: 자료에 없어서 알 수 없어요.
-입력 NNN Token, 출력 NN Token
-```
-
-- 1·2번은 자료대로 답하고, 3번은 자료에 없으므로 지어내지 않고 모른다고 답해야 합니다.
-- 글과 글은 `+`로 이어 붙일 수 있습니다. 자료는 질문마다 입력으로 청구되므로, 이 방식은 자료가 짧을 때만 씁니다. 자료가 많을 때의 방법(RAG)은 브랜치 35 이후에 배웁니다.
-
-### 실습 4. 규칙이 있을 때와 없을 때
-
-프로젝트 최상위 폴더에 `context_rules.py`를 만듭니다. 자료에 없는 질문 두 개를 규칙 없는 `system`과 규칙 있는 `system`에 각각 보냅니다.
-
-```python
-# 규칙이 있을 때와 없을 때 비교 (터미널 실습)
-
-import tomllib
-import anthropic
-from chatbot import add_message, ask_claude
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
-
-document = """그린 코딩 학원 안내
-- 수업 시간: 평일 저녁 7시부터 9시 30분까지
-- 휴무일: 일요일과 공휴일
-- 수강료: 한 달에 20만 원
-- 주차: 건물 주차장은 없고, 근처 공영주차장을 이용합니다."""
-
-without_rule = """당신은 그린 코딩 학원의 안내 도우미입니다.
-아래 [자료]를 보고 학원 질문에 답합니다. 답은 한두 문장으로 합니다.
-
-[자료]
-""" + document
-
-with_rule = """당신은 그린 코딩 학원의 안내 도우미입니다.
-규칙:
-1. 아래 [자료]에 있는 내용만 근거로 답합니다.
-2. 자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.
-3. 답은 한두 문장으로 합니다.
-
-[자료]
-""" + document
-
-system_prompts = [without_rule, with_rule]
-labels = ["규칙 없음", "규칙 있음"]
-questions = ["환불 규정이 어떻게 돼요?", "원장님 성함이 뭐예요?"]
-
-for index in range(len(system_prompts)):
-    for question in questions:
-        messages = []
-        add_message(messages, "user", question)
-
-        answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompts[index])
-
-        print("\n----------------------------------------")
-        print(f"[{labels[index]}] 질문: {question}")
-        print("답변:", answer)
-        print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
-```
-
-```bash
-python context_rules.py
-```
-
-예상 결과(답은 실행마다 다릅니다):
-
-```text
-----------------------------------------
-[규칙 없음] 질문: 환불 규정이 어떻게 돼요?
-답변: (?)
-...
-
-----------------------------------------
-[규칙 있음] 질문: 환불 규정이 어떻게 돼요?
-답변: 자료에 없어서 알 수 없어요.
-...
-```
-
-- `규칙 있음`은 두 질문 모두 `자료에 없어서 알 수 없어요.`로 일정하게 답해야 합니다.
-- `규칙 없음`은 모른다고 하더라도 표현이 제각각이거나, 자료에 없는 내용을 지어낼 수 있습니다. 지어낼 수도, 안 지어낼 수도 있어서 **한 번의 결과로 안전하다고 단정할 수 없습니다.** 규칙을 명시하고 질문을 바꿔 가며 여러 번 확인합니다.
-
-### 실습 5. 재료를 조립하는 `build_system_prompt`
-
-`chatbot.py`의 맨 끝에 아래 함수를 추가합니다. 기존 코드는 건드리지 않습니다.
-
-```python
-def build_system_prompt(base_prompt, user_name="", reference=""):
-    parts = []
-
-    if base_prompt != "":
-        parts.append(base_prompt)
-
-    parts.append("현재 시각: " + get_now_text())
-
-    if user_name != "":
-        parts.append("사용자 이름: " + user_name)
-
-    if reference != "":
-        parts.append(
-            "[자료]\n"
-            + reference
-            + '\n(자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.)'
-        )
-
-    return "\n\n".join(parts)
-```
-
-```bash
-python -c "from chatbot import build_system_prompt; print(build_system_prompt('당신은 도우미입니다.', '지민', '수강료는 20만 원입니다.'))"
-```
-
-예상 결과(시각은 지금 시각입니다):
-
-```text
-당신은 도우미입니다.
-
-현재 시각: 2026-12-01 14:30:05
-
-사용자 이름: 지민
-
-[자료]
-수강료는 20만 원입니다.
-(자료에 없는 내용은 추측하지 말고 "자료에 없어서 알 수 없어요."라고 답합니다.)
-```
-
-- 성격, 이름, 자료가 비어 있으면 그 조각은 `system`에 넣지 않습니다. 현재 시각은 항상 넣습니다.
-- 자료가 있을 때만 "자료에 없으면 모른다고 답하라"는 규칙을 함께 붙입니다.
-
-### 실습 6. 웹 화면에 이름·자료 입력칸 연결
-
-사이드바 위쪽 블록(`if prompt:`보다 위)에 `st.text_input`, `st.text_area`를 만들고, 처리할 때 `build_system_prompt`로 조립합니다. 입력칸이 `if prompt:` 블록보다 위에 있어야 처리할 때 값을 쓸 수 있습니다. 이 단계의 변경은 실습 7의 최종 코드에 모두 들어 있습니다.
-
-```bash
-streamlit run streamlit_app.py
-```
-
-확인 순서:
-
-1. `내 이름`에 `지민`을 입력하고 채팅창에 `내 이름이 뭐야?`를 입력합니다.
-2. `참고 자료`에 학원 안내 4줄을 붙여넣고 칸 밖을 클릭한 뒤 `수강료가 얼마예요?`, `환불 규정은요?`를 차례로 입력합니다.
-
-예상 결과(답은 실행마다 다릅니다): 1번은 `지민`, 2번의 수강료는 자료대로 `20만 원`, 환불 규정은 `자료에 없어서 알 수 없어요.` 계열로 답합니다.
-
-### 실습 7. 자료가 길어지면 비용이 얼마나 늘어나는가
-
-프로젝트 최상위 폴더에 `context_size.py`를 만듭니다. 짧은 학원 안내를 1번, 20번, 100번 반복해 자료가 길어진 상황을 흉내 냅니다.
-
-```python
-# 자료가 길어질수록 입력 Token과 비용이 늘어나는 것 확인 (터미널 실습)
-
-import tomllib
-import anthropic
-from chatbot import add_message, ask_claude, build_system_prompt, calculate_cost
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
-
-document = """그린 코딩 학원 안내
-- 수업 시간: 평일 저녁 7시부터 9시 30분까지
-- 휴무일: 일요일과 공휴일
-- 수강료: 한 달에 20만 원
-- 주차: 건물 주차장은 없고, 근처 공영주차장을 이용합니다.
-"""
-
-question = "수강료가 얼마예요? 숫자만 답해 줘."
-repeat_counts = [1, 20, 100]
-
-for count in repeat_counts:
-    reference = document * count
-    system_prompt = build_system_prompt("당신은 학원 안내 도우미입니다.", "", reference)
-
-    messages = []
-    add_message(messages, "user", question)
-
-    answer, in_tokens, out_tokens = ask_claude(client, messages, system_prompt)
-    cost = calculate_cost(in_tokens, out_tokens)
-
-    print(f"\n자료 {count}번 반복 (글자 수 {len(reference)})")
-    print("답변:", answer)
-    print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
-    print(f"1번 호출 비용 ${cost:.8f} / 1000번 호출 비용 ${cost * 1000:.4f}")
-```
-
-```bash
-python context_size.py
+python gen_basic.py
 ```
 
 실행 결과:
 
 ```text
-자료 1번 반복 (글자 수 110)
-답변: 200000
-입력 231 Token, 출력 4 Token
-1번 호출 비용 $0.00002510 / 1000번 호출 비용 $0.0251
+--- return ---
+준비: 1, 2, 3을 모두 만들었습니다
+받음: 1
+받음: 2
+받음: 3
 
-자료 20번 반복 (글자 수 2200)
-답변: 200000
-입력 2359 Token, 출력 4 Token
-1번 호출 비용 $0.00023790 / 1000번 호출 비용 $0.2379
-
-자료 100번 반복 (글자 수 11000)
-답변: 200000
-입력 11319 Token, 출력 4 Token
-1번 호출 비용 $0.00113390 / 1000번 호출 비용 $1.1339
+--- yield ---
+준비: 1을 만들었습니다
+받음: 1
+준비: 2를 만들었습니다
+받음: 2
+준비: 3을 만들었습니다
+받음: 3
 ```
 
-| 자료 반복 | 글자 수 | 입력 Token | 1번 호출 비용 | 1000번 호출 비용 |
-| --------- | ------- | ---------- | ------------- | ---------------- |
-| 1번       | 110     | 231        | `$0.00002510` | `$0.0251`        |
-| 20번      | 2,200   | 2,359      | `$0.00023790` | `$0.2379`        |
-| 100번     | 11,000  | 11,319     | `$0.00113390` | `$1.1339`        |
+- `return` 쪽은 `준비` 줄이 맨 처음에 한 번만 나오고 `받음`이 연달아 나옵니다. 다 만든 뒤 한꺼번에 받았기 때문입니다.
+- `yield` 쪽은 `준비`와 `받음`이 **번갈아** 나옵니다. 하나 만들어 바로 넘기고, 다음 것은 요청받았을 때 만들었습니다.
+- 이것이 스트리밍의 원리입니다. Claude가 답을 다 쓸 때까지 기다리지 않고 쓰는 대로 조각조각 받아 화면에 바로 보여 줄 수 있습니다.
 
-- 답은 세 번 모두 `200000`(20만 원)으로 같습니다. **정보는 그대로인데 비용만 약 45배** 커졌습니다. (`0.0011339 ÷ 0.0000251 ≈ 45`)
-- 20번과 100번의 차이로 계산하면 자료 한 벌이 약 112 Token(`(11319 − 2359) ÷ 80`)이고, 나머지 약 119 Token은 성격·시각·질문 등 고정 부분입니다. `119 + 112 × 100 = 11319`
-- 이번 한글 자료에서는 글자 수와 Token 수가 거의 비슷했습니다(110글자 ≈ 112 Token). 모든 글이 그렇다는 뜻은 아니므로 정확한 값은 `usage`로 확인합니다.
-- 컨텍스트에는 **필요한 것만** 넣어야 합니다.
+### 실습 3. 글자를 하나씩 흘려보내는 Generator
 
-### 실습 8. 자료가 길면 경고하기 (streamlit_app.py 최종 코드)
-
-자료 글자 수를 `st.caption`으로 보여 주고, `3000`글자를 넘으면 `st.warning`을 띄웁니다. 비용을 막는 것이 아니라 **사용자가 비용을 알고 쓰게** 알려 주는 장치입니다. 아래가 **`streamlit_app.py` 최종 전체 코드**입니다.
+`gen_typing.py`를 만듭니다. 이미 완성된 글을 Generator가 한 글자씩 내보내게 해서 스트리밍의 모양만 먼저 재현합니다.
 
 ```python
-import anthropic
-import streamlit as st
-from chatbot import add_message, calculate_cost, ask_claude, personas, build_system_prompt
+# 글자를 하나씩 흘려보내는 Generator (터미널 실습)
 
-st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
+import time
 
-client = anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
 
-st.title("AI Chat Studio Python")
-st.caption("Claude와 대화하는 챗봇입니다.")
+def type_out(text):
+    for character in text:
+        time.sleep(0.05)
+        yield character
 
-if "messages" not in st.session_state:
-    st.session_state["messages"] = []
 
-if "total_cost" not in st.session_state:
-    st.session_state["total_cost"] = 0
+answer = "안녕하세요! 저는 글자가 하나씩 흘러나오는 챗봇이에요."
 
-if "total_input" not in st.session_state:
-    st.session_state["total_input"] = 0
+print("한 번에 출력:")
+print(answer)
 
-if "total_output" not in st.session_state:
-    st.session_state["total_output"] = 0
-
-with st.sidebar:
-    st.header("챗봇 성격")
-    persona_name = st.selectbox("성격을 고르세요", list(personas))
-
-    st.header("내 정보와 자료")
-    user_name = st.text_input("내 이름 (선택)")
-    reference = st.text_area("참고 자료 (선택)", height=150)
-    st.caption(f"자료 글자 수: {len(reference)}")
-
-    if len(reference) > 3000:
-        st.warning("자료가 길면 질문할 때마다 비용이 커져요. 꼭 필요한 내용만 남겨 주세요.")
-
-prompt = st.chat_input("메시지를 입력하세요")
-
-if prompt:
-    question = prompt.strip()
-
-    if question == "":
-        st.write("질문이 비어 있어요. 다시 입력해 주세요.")
-    else:
-        add_message(st.session_state["messages"], "user", question)
-
-        system_prompt = build_system_prompt(
-            personas[persona_name], user_name.strip(), reference.strip()
-        )
-        error_message = ""
-
-        try:
-            with st.spinner("Claude가 생각하는 중..."):
-                answer, in_tokens, out_tokens = ask_claude(
-                    client, st.session_state["messages"], system_prompt
-                )
-        except anthropic.AuthenticationError:
-            error_message = "키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요."
-        except anthropic.NotFoundError:
-            error_message = "모델 이름을 찾을 수 없어요. 모델 이름을 확인해 주세요."
-        except anthropic.BadRequestError as e:
-            error_message = f"요청이 잘못되었거나 사용 한도에 도달했어요. ({e.message})"
-        except anthropic.APIConnectionError:
-            error_message = "서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
-        except anthropic.APIStatusError as e:
-            error_message = f"API 오류가 발생했어요. 상태 코드: {e.status_code}"
-
-        if error_message != "":
-            st.session_state["messages"].pop()
-            st.error(error_message + " 방금 질문은 취소되었습니다.")
-        else:
-            add_message(st.session_state["messages"], "assistant", answer)
-            cost = calculate_cost(in_tokens, out_tokens)
-            st.session_state["total_cost"] = st.session_state["total_cost"] + cost
-            st.session_state["total_input"] = st.session_state["total_input"] + in_tokens
-            st.session_state["total_output"] = st.session_state["total_output"] + out_tokens
-
-with st.sidebar:
-    st.header("대화 정보")
-
-    if st.button("대화 기록 지우기"):
-        st.session_state["messages"] = []
-        st.session_state["total_cost"] = 0
-        st.session_state["total_input"] = 0
-        st.session_state["total_output"] = 0
-
-    st.write(f"누적 입력 Token: {st.session_state['total_input']}")
-    st.write(f"누적 출력 Token: {st.session_state['total_output']}")
-    st.caption("새로고침(F5)하면 대화가 사라집니다.")
-
-col1, col2 = st.columns(2)
-col1.metric("메시지 개수", len(st.session_state["messages"]))
-col2.metric("누적 비용", f"${st.session_state['total_cost']:.8f}")
-
-if len(st.session_state["messages"]) == 0:
-    st.info("아래 입력창에 메시지를 입력해 대화를 시작해 보세요.")
-
-for message in st.session_state["messages"]:
-    with st.chat_message(message["role"]):
-        st.write(message["content"])
+print("\n하나씩 출력:")
+for piece in type_out(answer):
+    print(piece, end="", flush=True)
+print()
 ```
-
-경고 확인용 긴 글은 터미널에서 만듭니다.
 
 ```bash
-python -c "print('그린 코딩 학원 안내 ' * 330)"
+python gen_typing.py
 ```
 
-출력된 3,300글자를 `참고 자료` 칸에 붙여넣고 칸 밖을 클릭하면 `자료 글자 수: 3300`과 노란 경고 상자가 나타납니다. 글을 줄이면 경고가 사라집니다.
+실행 결과(최종 화면):
+
+```text
+한 번에 출력:
+안녕하세요! 저는 글자가 하나씩 흘러나오는 챗봇이에요.
+
+하나씩 출력:
+안녕하세요! 저는 글자가 하나씩 흘러나오는 챗봇이에요.
+```
+
+첫 번째 문장은 한꺼번에 나타나고, 두 번째 문장은 글자가 하나씩 천천히 나타납니다. 최종 글은 같지만 보이는 방식이 다릅니다. 마지막 `print()`는 줄바꿈 한 번입니다.
+
+### 실습 4. Claude의 답을 조각조각 받기
+
+`chatbot.py`의 맨 끝에 아래 함수를 추가합니다. 기존 코드는 건드리지 않습니다. (이 함수는 실습 5에서 `usage` 인자가 추가된 최종 모양으로 바뀝니다.)
+
+```python
+def ask_claude_stream(client, messages, system_prompt=""):
+    if system_prompt == "":
+        stream_manager = client.messages.stream(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            messages=messages,
+        )
+    else:
+        stream_manager = client.messages.stream(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            system=system_prompt,
+            messages=messages,
+        )
+
+    with stream_manager as stream:
+        for text in stream.text_stream:
+            yield text
+```
+
+프로젝트 최상위 폴더에 `claude_stream.py`를 만듭니다.
+
+```python
+# Claude의 답을 조각조각 받아 출력하기 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message, ask_claude_stream
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+messages = []
+add_message(messages, "user", "파이썬을 배우면 좋은 점을 세 가지만 알려 줘.")
+
+print("Claude: ", end="")
+
+full_text = ""
+for piece in ask_claude_stream(client, messages):
+    print(piece, end="", flush=True)
+    full_text = full_text + piece
+
+print()
+print("\n전체 글자 수:", len(full_text))
+```
+
+```bash
+python claude_stream.py
+```
+
+예상 결과(답은 실행마다 다릅니다):
+
+```text
+Claude: (답이 글자 덩어리째 흘러나오며 이어서 출력됨)
+
+전체 글자 수: NNN
+```
+
+- 함수가 Claude에게서 받은 조각을 `yield`로 그대로 다시 내보내고, `for`로 돌리는 쪽이 하나씩 받습니다.
+- `full_text = full_text + piece`로 조각을 모아 두면 화면에 흘려보내면서 동시에 **전체 답**도 보관할 수 있습니다. 대화 기록에 저장하려면 전체 답이 필요합니다.
+- 글이 시작되기까지 1~2초 걸릴 수 있습니다.
+
+### 실습 5. 스트리밍에서 Token과 비용 구하기
+
+`yield`는 글 조각만 내보내므로, 답이 끝난 뒤에야 알 수 있는 Token 수는 받는 쪽에 돌려줄 길이 없습니다. 받는 쪽이 **빈 딕셔너리**를 만들어 넘기고, 함수가 스트리밍이 끝난 뒤 그 안을 채워 넣게 합니다.
+
+`chatbot.py`의 `ask_claude_stream`을 아래 최종 모양으로 바꿉니다.
+
+```python
+def ask_claude_stream(client, messages, system_prompt="", usage=None):
+    if system_prompt == "":
+        stream_manager = client.messages.stream(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            messages=messages,
+        )
+    else:
+        stream_manager = client.messages.stream(
+            model="claude-haiku-5-5",
+            max_tokens=1000,
+            system=system_prompt,
+            messages=messages,
+        )
+
+    with stream_manager as stream:
+        for text in stream.text_stream:
+            yield text
+
+        # 스트리밍이 끝난 뒤에 완성된 응답에서 Token 수를 꺼내 usage에 채워 넣습니다.
+        if usage is not None:
+            final_message = stream.get_final_message()
+            usage["input_tokens"] = final_message.usage.input_tokens
+            usage["output_tokens"] = final_message.usage.output_tokens
+```
+
+`claude_stream.py`를 아래 최종 코드로 바꿉니다.
+
+```python
+# Claude의 답을 조각조각 받아 출력하고 Token·비용 확인 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message, ask_claude_stream, calculate_cost
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+messages = []
+add_message(messages, "user", "파이썬을 배우면 좋은 점을 세 가지만 알려 줘.")
+
+usage = {}
+
+print("Claude: ", end="")
+
+full_text = ""
+for piece in ask_claude_stream(client, messages, usage=usage):
+    print(piece, end="", flush=True)
+    full_text = full_text + piece
+
+print()
+
+in_tokens = usage["input_tokens"]
+out_tokens = usage["output_tokens"]
+cost = calculate_cost(in_tokens, out_tokens)
+
+print(f"\n전체 글자 수: {len(full_text)}")
+print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token, 비용 ${cost:.8f}")
+```
+
+```bash
+python claude_stream.py
+```
+
+예상 결과(숫자는 실행마다 다릅니다):
+
+```text
+Claude: (답이 흘러나오며 출력됨)
+
+전체 글자 수: NNN
+입력 NN Token, 출력 NNN Token, 비용 $0.0000NNNN
+```
+
+- 딕셔너리는 함수 안에서 바꾸면 바깥에서도 바뀐 것이 보입니다.
+- `usage=None` 기본값 덕분에 `usage`를 안 넘긴 호출(실습 4의 방식)도 그대로 동작합니다.
+- `usage=usage`처럼 이름을 붙여 넘기는 것은 키워드 인자입니다. 가운데 `system_prompt` 자리는 건너뜁니다.
+- 스트리밍으로 받아도 `create`로 받을 때와 똑같이 Token과 비용을 구할 수 있습니다.
+
+### 실습 6. 스트리밍 챗봇과 오류 처리 (claude_stream_chat.py 최종 코드)
+
+Generator 함수는 **`for`로 꺼낼 때 실행**되므로 인증 오류, 모델 이름 오류도 함수를 부르는 줄이 아니라 `for` 안에서 터집니다. 따라서 `try`/`except`는 `for` 반복 전체를 감싸야 합니다. 스트리밍 도중 오류가 나면 일부 글이 이미 화면에 나온 뒤일 수 있지만, 이때도 `messages.pop()`으로 방금 질문을 취소해 대화 모양이 어긋나지 않게 합니다. 답이 하나도 안 온 경우(`full_text == ""`)도 막습니다. 빈 답을 대화 기록에 넣으면 다음 호출이 실패할 수 있기 때문입니다.
+
+아래가 **`claude_stream_chat.py` 최종 전체 코드**입니다.
+
+```python
+# Claude와 스트리밍으로 대화하기 + 오류 처리 (터미널 실습)
+
+import tomllib
+import anthropic
+from chatbot import add_message, ask_claude_stream, calculate_cost
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+client = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+
+messages = []
+total_cost = 0
+
+print("스트리밍 챗봇입니다. 끝내려면 '종료'를 입력하세요.")
+
+while True:
+    question = input("\n나: ").strip()
+
+    if question == "종료":
+        break
+
+    if question == "":
+        print("질문이 비어 있어요. 다시 입력해 주세요.")
+        continue
+
+    add_message(messages, "user", question)
+
+    usage = {}
+    full_text = ""
+
+    print("Claude: ", end="")
+
+    try:
+        for piece in ask_claude_stream(client, messages, usage=usage):
+            print(piece, end="", flush=True)
+            full_text = full_text + piece
+    except anthropic.APIError as e:
+        messages.pop()
+        print("\n오류가 발생했어요. 방금 질문은 취소됩니다.")
+        print("자세한 내용:", e)
+        continue
+
+    print()
+
+    if full_text == "":
+        messages.pop()
+        print("답이 비어 있어요. 방금 질문은 취소됩니다.")
+        continue
+
+    add_message(messages, "assistant", full_text)
+
+    cost = calculate_cost(usage["input_tokens"], usage["output_tokens"])
+    total_cost = total_cost + cost
+
+    print(f"이번 호출: 입력 {usage['input_tokens']} Token, 출력 {usage['output_tokens']} Token, 비용 ${cost:.8f}")
+    print(f"누적 비용: ${total_cost:.8f}")
+
+print(f"\n대화를 마칩니다. 쌓인 메시지 개수: {len(messages)}")
+```
+
+```bash
+python claude_stream_chat.py
+```
+
+`안녕, 내 이름은 지민이야.` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
+
+예상 결과(답은 실행마다 다릅니다):
+
+```text
+스트리밍 챗봇입니다. 끝내려면 '종료'를 입력하세요.
+
+나: 안녕, 내 이름은 지민이야.
+Claude: (흘러나오는 답)
+이번 호출: 입력 NN Token, 출력 NN Token, 비용 $0.0000NNNN
+누적 비용: $0.0000NNNN
+
+나: 내 이름이 뭐라고 했지?
+Claude: (지민이라는 답)
+이번 호출: 입력 NNN Token, 출력 NN Token, 비용 $0.0000NNNN
+누적 비용: $0.0000NNNN
+
+나: 종료
+
+대화를 마칩니다. 쌓인 메시지 개수: 4
+```
+
+**일부러 오류 내 보기:** `chatbot.py`의 `ask_claude_stream` 안에서 `model="claude-haiku-5-5"` 두 군데(`if`/`else`)를 `model="claude-haiku-5-5-x"`로 잠깐 바꾸고 다시 실행해 `안녕`을 입력합니다.
+
+예상 결과: 프로그램이 죽지 않고 아래처럼 나옵니다.
+
+```text
+나: 안녕
+Claude:
+오류가 발생했어요. 방금 질문은 취소됩니다.
+자세한 내용: (모델을 찾을 수 없다는 내용의 오류)
+
+나:
+```
+
+확인한 뒤 **반드시 두 군데 모두 `model="claude-haiku-5-5"`로 되돌립니다.**
+
+```bash
+grep -n "model=" chatbot.py
+```
+
+`-x`가 보이는 줄이 없어야 합니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                                     | 원인과 해결                                                                                                                              |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `ImportError: cannot import name 'build_system_prompt'`  | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                                          |
-| `NameError: name 'get_now_text' is not defined`          | `chatbot.py`의 `get_now_text` 함수가 지워졌거나 철자가 다릅니다. `context_test.py`는 import 줄에 `get_now_text`를 포함했는지 확인합니다. |
-| `NameError: name 'user_name' is not defined`             | 입력칸(`st.text_input`)이 `if prompt:` 블록보다 아래에 있습니다. 위쪽 사이드바 블록으로 올립니다.                                        |
-| `TypeError: can only concatenate str (not "int") to str` | 글과 숫자를 `+`로 이었습니다. 숫자는 `str(숫자)`로 바꾸거나 f-string을 씁니다.                                                           |
-| 자료 칸에 쓴 내용이 답에 반영되지 않음                   | 입력 후 칸 밖을 클릭하거나 `Ctrl+Enter`로 입력을 확정했는지 확인합니다.                                                                  |
-| 자료에 없는 내용을 지어냄                                | "자료에 없으면 모른다고 답하라"는 규칙이 빠졌거나 모호합니다. 규칙을 번호로 명확히 쓰고 여러 질문으로 다시 확인합니다.                   |
-| 입력 Token이 갑자기 큼                                   | 자료를 길게 붙였거나 `* 횟수`를 크게 썼습니다. `usage`의 입력 Token을 확인합니다.                                                        |
-| `chatbot.py`를 고쳤는데 반영되지 않음                    | 서버가 옛 코드를 쓰고 있을 수 있습니다. `Ctrl+C`로 끄고 `streamlit run`을 다시 시작합니다.                                               |
-| 인증·모델·한도 오류                                      | 브랜치 15 오류표를 확인합니다.                                                                                                           |
+| 증상                                                                              | 원인과 해결                                                                                                      |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ImportError: cannot import name 'ask_claude_stream'`                             | `chatbot.py`에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                     |
+| 글이 흘러나오지 않고 한꺼번에 나타남                                              | `print(..., flush=True)`가 빠졌거나, `create`로 받고 있지 않은지 확인합니다.                                     |
+| 글이 한 줄씩 나뉘어 출력됨                                                        | `print(piece, end="", flush=True)`에서 `end=""`가 빠졌습니다.                                                    |
+| `KeyError: 'input_tokens'`                                                        | `for`를 끝까지 돌리지 못했거나(오류로 중단), `usage=usage`를 넘기지 않았습니다.                                  |
+| `TypeError: ask_claude_stream() got multiple values for argument 'system_prompt'` | `usage`를 이름 없이 세 번째 자리에 넘겼습니다. `usage=usage`로 이름을 붙입니다.                                  |
+| 오류가 났는데 `try`/`except`에 안 걸리고 프로그램이 죽음                          | `try`가 `ask_claude_stream(...)`을 부르는 줄만 감쌌습니다. `for` 반복 전체를 감쌉니다.                           |
+| 오류 뒤 다음 질문도 계속 실패                                                     | `messages.pop()`이 빠져 답 없는 질문이 남았습니다.                                                               |
+| 처음 글이 나오기까지 한참 걸림                                                    | Claude가 생각하는 시간이 있을 수 있습니다. 글 조각(`text`)만 내보내므로 생각 중에는 화면에 아무것도 안 나옵니다. |
+| 인증·모델·한도 오류                                                               | 브랜치 15 오류표를 확인합니다.                                                                                   |
 
 ### 확인 문제
 
-**문제 1.** 컨텍스트에는 무엇이 포함됩니까?
+**문제 1.** `return`과 `yield`의 가장 큰 차이는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`system` 프롬프트, 지난 대화(`messages`), 지금 질문, 그리고 그 안에 넣은 자료나 사용자 정보 등 Claude가 한 번 답할 때 보는 모든 재료가 포함됩니다.
+`return`은 모든 일을 끝낸 뒤 결과를 한 번에 돌려주고 함수가 끝나는 반면, `yield`는 결과를 하나 내보내고 그 자리에서 멈췄다가 받는 쪽이 다음 것을 요청하면 이어서 실행해 결과를 조금씩 내보냅니다.
 
 </details>
 
-**문제 2.** Claude에게 오늘 날짜를 알려 주려면 어떻게 해야 합니까?
+**문제 2.** 함수 안에 `yield`가 하나라도 있으면 그 함수는 무엇이 됩니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Claude는 실시간 시계가 없으므로 프로그램이 현재 시각을 구해(`get_now_text()`) `system`에 글로 넣어 줘야 합니다.
+Generator 함수가 됩니다. 부르는 순간에는 아무 일도 하지 않고, `for`로 하나씩 꺼낼 때 실행됩니다.
 
 </details>
 
-**문제 3.** 자료를 넣을 때 "자료에 없으면 모른다고 답하라"는 규칙을 함께 쓰는 이유는 무엇입니까?
+**문제 3.** 스트리밍으로 답을 받으면 사용자에게 어떤 점이 좋습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-규칙이 없으면 자료에 없는 내용을 지어내거나 답이 제각각일 수 있기 때문입니다. 한 번의 결과로 안전하다고 단정할 수 없으므로 규칙을 명시하고 질문을 바꿔 가며 여러 번 확인합니다.
+답이 다 끝날 때까지 빈 화면으로 기다리지 않고, 쓰는 대로 글이 나타나므로 기다리는 시간이 덜 길게 느껴집니다.
 
 </details>
 
-**문제 4.** 같은 질문인데 자료를 1번에서 100번 반복으로 늘렸더니 답은 같고 비용만 약 45배 늘었습니다. 이유는 무엇입니까?
+**문제 4.** `print(piece, end="", flush=True)`에서 `end=""`와 `flush=True`는 각각 무슨 역할을 합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-자료가 질문할 때마다 통째로 `system`으로 전송되어 입력 Token으로 청구되기 때문입니다. 필요한 정보는 같아도 자료가 길어진 만큼 입력 Token이 늘어납니다.
+`end=""`는 줄바꿈 없이 이어서 출력하게 하고, `flush=True`는 출력을 모아 두지 않고 바로 화면에 내보내게 합니다.
 
 </details>
 
-**문제 5.** `"\n\n".join(["가", "나", "다"])`의 결과는 무엇입니까?
+**문제 5.** 스트리밍에서 `try`/`except`가 `ask_claude_stream(...)`을 부르는 줄이 아니라 `for` 반복 전체를 감싸야 하는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`"가\n\n나\n\n다"`입니다. 리스트의 글들 사이에 `\n\n`(빈 줄 하나)을 넣어 하나의 글로 이어 붙입니다. 출력하면 가, 빈 줄, 나, 빈 줄, 다 순서로 보입니다.
+Generator 함수는 부르는 순간에는 실행되지 않고 `for`로 꺼낼 때 실행되므로, 인증 오류나 모델 이름 오류 같은 문제가 `for` 안에서 발생하기 때문입니다.
 
 </details>
 
-**문제 6.** 입력 Token이 `2359`이고 출력 Token이 `4`일 때 Haiku 5.5(입력 $0.10, 출력 $0.50, 100만 Token당)의 1번 호출 비용은 얼마입니까?
+**문제 6.** 스트리밍으로 받을 때 입력·출력 Token 수는 어떻게 얻었습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`(2359 × 0.10 + 4 × 0.50) ÷ 1,000,000 = (235.9 + 2) ÷ 1,000,000 = 0.0002379` 달러입니다. `$0.00023790`으로 표시합니다.
+받는 쪽이 빈 딕셔너리(`usage = {}`)를 만들어 `usage=usage`로 함수에 넘기고, 함수가 스트리밍이 끝난 뒤 `stream.get_final_message().usage`에서 꺼낸 Token 수를 그 딕셔너리에 채워 넣습니다. 답이 끝난 뒤에야 알 수 있는 값은 `yield`로 돌려줄 수 없기 때문입니다.
 
 </details>
 
 ### 핵심 정리
 
-- 컨텍스트는 Claude가 한 번 답할 때 보는 모든 재료이고, Context Engineering은 거기에 무엇을 넣고 뺄지 설계하는 일입니다.
-- 현재 시각, 사용자 이름, 우리 자료처럼 Claude가 스스로 알 수 없는 정보는 프로그램이 `system`에 넣어 줍니다.
-- 자료를 넣을 때는 "자료에 없으면 모른다고 답하라"는 규칙을 함께 쓰고, 질문을 바꿔 가며 여러 번 확인합니다.
-- 자료와 `system`은 질문할 때마다 통째로 전송되어 입력 Token으로 청구됩니다. 이번 실험에서 자료를 100배로 늘리자 비용이 약 45배가 되었습니다.
-- `build_system_prompt`로 성격, 시각, 이름, 자료를 한 글로 조립하고, 비어 있는 재료는 뺍니다.
-- 입력칸은 `if prompt:` 블록보다 위에 두어야 처리할 때 값을 쓸 수 있습니다.
-- 자료가 길면 글자 수를 보여 주고 경고해 사용자가 비용을 알고 쓰게 합니다.
-- 자료를 통째로 붙여 넣는 방법은 자료가 짧을 때만 씁니다. 자료가 많을 때의 방법(RAG)은 브랜치 35 이후에 배우고, 대화 기록이 길어지는 문제는 브랜치 25~26에서 다룹니다.
-- 다음 브랜치(20)에서는 답을 한 번에 받지 않고 조금씩 받는 Generator와 `yield`를 배웁니다.
+- `return`은 결과를 한 번에, `yield`는 결과를 조금씩 내보냅니다. `yield`가 있는 함수는 Generator 함수이고, `for`로 꺼낼 때 실행됩니다.
+- 스트리밍은 Claude가 쓰는 대로 조각조각 받아 화면에 바로 보여 주는 방식입니다. `client.messages.stream(...)`과 `stream.text_stream`을 `with` 안에서 씁니다.
+- 조각은 `print(piece, end="", flush=True)`로 이어서 출력하고, `full_text = full_text + piece`로 모아 두었다가 대화 기록에 저장합니다.
+- 끝난 뒤에야 알 수 있는 Token 수는 딕셔너리를 넘겨 함수가 채워 넣게 합니다. (`stream.get_final_message().usage`)
+- 스트리밍 오류는 `for` 안에서 터지므로 `try`/`except`가 `for` 전체를 감싸야 하고, 실패하면 `messages.pop()`으로 질문을 취소합니다. 빈 답도 대화 기록에 넣지 않습니다.
+- 다음 브랜치(21)에서는 이 Generator를 웹 화면의 `st.write_stream`에 연결해 웹 챗봇에서 글이 흘러나오게 합니다.
