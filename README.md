@@ -1,327 +1,250 @@
-## 32. Generative UI
+## 33. Tool Calling
 
-> 브랜치: `32` / 학습 시간: 4시간
+> 브랜치: `33` / 학습 시간: 4시간
 
 ### 목표
 
-- Generative UI가 무엇인지 이해합니다. Claude가 글 대신 **"화면 주문서"**를 쓰고, 우리 앱이 **미리 만들어 둔 부품**으로 화면을 그리는 방식입니다.
-- 접시 종류(숫자 칸, 목록, 표)를 Pydantic 양식으로 만들고, 주문서를 Streamlit 화면으로 그리는 **렌더러**를 만듭니다.
-- 브랜치 31의 `with_structured_output`으로 Claude가 주문서를 쓰게 합니다.
-- 주문서를 `chatbot.py`로 정리하고, 웹 앱에 "화면 구성" 화면을 붙입니다.
-- Claude가 이상한 주문서를 써도 화면이 깨지지 않도록 **안전장치**(행 길이 맞추기, 블록 수 제한, 빈 표 건너뛰기)를 만듭니다.
+- Tool Calling이 무엇인지 이해합니다. Claude는 함수를 **직접 실행하지 못하고**, "이 도구를 이 값으로 실행해 주세요"라는 **쪽지**를 쓰며, 실행은 **우리 프로그램**이 합니다.
+- 함수를 `@tool`로 **도구**로 만들고, `bind_tools`로 Claude에게 도구 목록을 줍니다.
+- Claude가 쓴 쪽지(`tool_calls`)를 읽고, 도구를 실행하고, 결과를 돌려줘서 **최종 답**까지 받는 한 바퀴를 만듭니다.
+- 한 바퀴를 `chatbot.py`의 함수로 정리하고, 웹 앱에 "도구 사용" 화면을 붙입니다.
+- 없는 도구, 이상한 값, 너무 많은 쪽지가 와도 앱이 멈추지 않는 **안전장치**를 만듭니다.
+- 연습 파일을 `scripts/` 폴더로 정리하고, `python -m scripts.이름` 실행 방법을 익힙니다.
 
 ### 핵심 개념
 
-| 개념                             | 설명                                                                                                                                                                                                                                                                                             |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Generative UI                    | AI의 출력이 글이 아니라 화면(카드, 표, 폼 등)이 되는 방식입니다. [LangChain 문서](https://docs.langchain.com/oss/python/langchain/frontend/generative-ui-overview)에 따르면 컴포넌트는 내가 만들고, 에이전트는 어떤 컴포넌트를 어떤 데이터로 그릴지 고릅니다.                                    |
-| 주문서와 접시 (비유)             | Claude는 "큰 숫자 칸 하나, 표 하나, 목록 하나"처럼 **주문서**를 쓰고, 우리 프로그램(주방)이 **미리 만들어 둔 접시**에 담아 냅니다. 접시는 우리가 정한 것만 있어서 Claude가 새로 만들 수 없습니다.                                                                                                |
-| 선언형 Generative UI             | 에이전트가 구조화된 명세(spec)를 내놓고, 프런트엔드가 **미리 등록해 둔 컴포넌트 목록**에서 골라 화면을 구성하는 방식입니다. ([LangChain 문서](https://docs.langchain.com/oss/python/langchain/frontend/declarative-generative-ui)) 이 과정은 이 방식을 Streamlit(Python)에 맞춰 구성한 것입니다. |
-| 모델은 고르고, 앱이 소유한다     | 모델은 어휘(블록 종류)에서 고르고, 그 어휘는 앱이 소유합니다. 모델이 실행 가능한 코드를 만들어 내게 하지 않습니다. ([InfoWorld](https://www.infoworld.com/article/4210616/a-better-approach-to-generative-ui.html))                                                                              |
-| 블록                             | 접시 하나입니다. 이번 과정에서는 `Metric`(큰 숫자 칸), `BulletList`(목록), `Table`(표) 세 가지입니다.                                                                                                                                                                                            |
-| `Screen`                         | 화면 하나입니다. 제목(`title`)과 블록들(`blocks`)로 이루어진 **주문서**입니다.                                                                                                                                                                                                                   |
-| 이름표 `type: Literal["metric"]` | 블록마다 "나는 어떤 접시"인지 적는 칸입니다. 값이 하나뿐인 `Literal`입니다.                                                                                                                                                                                                                      |
-| `A \| B \| C`                    | "또는"입니다. `list[Metric \| BulletList \| Table]`은 "블록 목록인데 각 블록은 숫자 칸 또는 목록 또는 표"라는 뜻입니다.                                                                                                                                                                          |
-| 렌더러                           | 블록의 종류에 따라 어떤 Streamlit 부품으로 그릴지 정하는 코드입니다. `render_block`, `render_screen`                                                                                                                                                                                             |
-| `st.metric(이름, 값)`            | 큰 숫자 칸입니다.                                                                                                                                                                                                                                                                                |
-| `st.table(데이터)`               | 표를 그립니다. 딕셔너리의 목록(행마다 `{"열 이름": 값}`)을 넘길 수 있습니다.                                                                                                                                                                                                                     |
-| `zip(열 이름들, 한 행)`          | 두 목록을 짝지어 줍니다. `dict(zip(...))`으로 행 하나를 딕셔너리로 만듭니다.                                                                                                                                                                                                                     |
-| `st.json`, `st.expander`         | 딕셔너리를 접었다 펼 수 있게 보여 주는 부품, 눌러서 펼치는 접이식 칸입니다.                                                                                                                                                                                                                      |
-| 안전장치 `fix_screen`            | Claude가 쓴 주문서를 점검해서 고칠 수 있는 것은 고치고(행 길이 맞추기, 블록 수 제한), 못 쓰는 것은 건너뜁니다. 고친 내용은 안내 글로 알려 줍니다.                                                                                                                                                |
-| `[""] * n`                       | 리스트를 n번 반복합니다. `[""] * 3`은 `["", "", ""]`입니다.                                                                                                                                                                                                                                      |
-| `(row + [""] * width)[:width]`   | 짧은 행은 빈칸으로 채우고 긴 행은 잘라서 길이를 `width`로 맞춥니다.                                                                                                                                                                                                                              |
-| 두뇌와 화면 분리                 | 주문서 양식과 만드는 함수는 `chatbot.py`(두뇌)에, 화면을 그리는 렌더러는 `streamlit_app.py`(화면)에 둡니다.                                                                                                                                                                                      |
+| 개념                                           | 설명                                                                                                                                                                                |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tool Calling                                   | 모델이 도구(함수)를 부를 값을 만들어 내고, 앱이 그 함수를 실행해 결과를 돌려주는 방식입니다. ([LangChain 문서](https://python.langchain.com/docs/concepts/tool_calling))            |
+| 비서와 쪽지 (비유)                             | Claude는 계산기도 시계도 직접 누르지 못하는 **비서**입니다. "계산기로 17×23을 눌러 주세요"라는 **쪽지**를 쓰면 우리 프로그램(주방)이 **진짜 계산**을 하고 결과를 쪽지로 돌려줍니다. |
+| 도구                                           | 이름, 설명, 받는 값이 붙은 함수입니다. 이 이름표를 Claude가 읽고 언제 쓸지 정합니다.                                                                                                |
+| `@tool`                                        | 함수 위에 붙이는 **도구 딱지**(데코레이터)입니다. 함수가 도구로 바뀝니다.                                                                                                           |
+| 함수 설명 `"""..."""`                          | 함수 첫 줄의 설명 글입니다. Claude는 이 설명을 읽고 도구를 고르므로 정확하게 씁니다.                                                                                                |
+| 타입 표시 `a: int`, `-> int`                   | "a는 정수, 결과도 정수"라는 표시입니다. Claude에게 전달되는 설명서의 일부입니다.                                                                                                    |
+| `도구.invoke({...})`                           | 도구를 실행합니다. 값은 `{"이름": 값}` 딕셔너리로 줍니다.                                                                                                                           |
+| `llm.bind_tools([...])`                        | Claude에게 도구 목록을 붙여 줍니다. 붙인 새 모델을 돌려줍니다. ([LangChain 블로그](https://www.blog.langchain.com/tool-calling-with-langchain))                                     |
+| `answer.tool_calls`                            | Claude가 쓴 쪽지 목록입니다. 쪽지가 없으면 `[]`입니다.                                                                                                                              |
+| 쪽지 한 장                                     | `{"name": 도구 이름, "args": 넣을 값, "id": 번호}` 모양의 딕셔너리입니다.                                                                                                           |
+| `HumanMessage(글)`                             | 사람이 한 말을 담는 쪽지입니다.                                                                                                                                                     |
+| `ToolMessage(content=결과, tool_call_id=번호)` | **도구 실행 결과를 돌려주는 쪽지**입니다. `tool_call_id`는 어느 쪽지에 대한 결과인지 짝을 맞추는 번호입니다.                                                                        |
+| `messages` 목록                                | 사람의 말, Claude의 쪽지, 우리의 결과를 **순서대로** 쌓은 대화 목록입니다. Claude는 기억이 없어서 두 번째로 부를 때 이 목록 전체를 다시 보냅니다.                                   |
+| 한 바퀴                                        | Claude 부탁 → 우리 실행 → 결과 돌려주기 → Claude 최종 답입니다. Claude를 **두 번** 부르므로 Token이 더 듭니다.                                                                      |
+| `tools_by_name`                                | 이름으로 도구를 찾는 목록표(딕셔너리)입니다.                                                                                                                                        |
+| `isinstance(값, str)`                          | 값이 글자인지 물어서 `True`/`False`를 줍니다.                                                                                                                                       |
+| `dict.get("이름")`                             | `dict["이름"]`과 같지만 없으면 오류 대신 `None`을 줍니다.                                                                                                                           |
+| `enumerate(목록)`                              | 목록을 돌면서 몇 번째인지(0부터)도 함께 줍니다.                                                                                                                                     |
+| `try: ... except Exception as e:`              | 어떤 오류가 나도 잡아서 `e`에 담습니다.                                                                                                                                             |
+| `status="error"`                               | 결과 쪽지에 "이 실행은 실패했어요" 표시를 붙입니다.                                                                                                                                 |
+| 오류도 결과로 돌려준다                         | 실패해도 결과 쪽지를 만들어 돌려줍니다. Claude는 모든 부탁에 결과를 받아야 하고, 실패 사실을 알면 사용자에게 설명할 수 있습니다.                                                    |
+| `python -m scripts.이름`                       | 파일 경로가 아니라 **이름**으로 찾아 실행합니다. 프로젝트 최상위 폴더부터 찾으므로 루트의 `chatbot.py`를 가져다 쓸 수 있습니다.                                                     |
+| 가짜 Claude (`FakeToolLLM`)                    | `invoke`만 흉내 내는 시험용 클래스입니다. Claude를 부르지 않고 이상한 쪽지를 일부러 만들 수 있습니다.                                                                               |
 
-### 실습 1. 브랜치 만들기
+### 실습 1. 브랜치 만들기와 파일 정리
 
 ```bash
 git status
-git switch -c 32
+git switch -c 33
 git branch
+ls
 ```
 
 예상 결과:
 
 ```text
-On branch 31
+On branch 32
 nothing to commit, working tree clean
-Switched to a new branch '32'
+Switched to a new branch '33'
   01
   ...
-  31
-* 32
+  32
+* 33
   main
 ```
 
-### 질문과 답변
+루트 폴더에 연습 파일이 약 60개 쌓여 있어서, 진짜 파일(`chatbot.py`, `streamlit_app.py`)이 묻혔습니다. 연습 파일을 `scripts/` 폴더로 옮깁니다.
 
-**Q. 개념이 너무 어렵다.**
+**남기는 파일(루트):** `chatbot.py`, `streamlit_app.py`, `db_chat.py`, `README.md`, `requirements.txt`
+**옮기는 파일:** 나머지 `.py` 전부 → `scripts/`
 
-A. 한 줄로 말하면 **Claude가 글로 답하는 대신 "화면에 이런 걸 보여 줘"라고 주문서를 쓰고, 우리 프로그램이 그 주문서대로 화면을 그리는 것**입니다. 식당으로 비유하면, 지금까지는 직원이 말로 길게 설명했다면 이번에는 직원(Claude)이 주문서를 쓰고 주방(우리 프로그램)이 미리 만들어 둔 접시(숫자 칸, 표, 목록)에 담아 냅니다. 접시는 우리가 미리 정한 것만 있어서 Claude가 새로 만들 수 없고, "어느 접시에 무엇을 담을지"만 정합니다. 그래서 안전하고 예측할 수 있습니다. 브랜치 31에서 양식을 채우게 한 것과 같은 방식이고, 달라지는 것은 양식의 칸이 "감정, 점수"가 아니라 "어떤 접시를 쓸지"라는 점뿐입니다.
-
-예를 들어 "이번 주 지출을 정리해 줘. 식비 5만 원, 교통비 2만 원, 커피 1만 원"에 글로 답하면 한 문장이지만, 화면으로 답하면 `총 지출 8만 원`이라는 큰 숫자 칸과 항목별 금액 표가 나옵니다.
-
-### 실습 2. 접시 종류를 양식으로 만들기: `ui_blocks.py`
-
-API를 부르지 않고 양식만 연습합니다. 프로젝트 최상위 폴더에 `ui_blocks.py`를 만듭니다. (4단계에서 연습용 출력 부분을 지우고 클래스만 남기므로, 최종 모양은 실습 4에 있습니다.)
-
-```python
-# 화면 블록 종류(접시)를 양식으로 만들기 (터미널 실습, API 호출 없음)
-
-from typing import Literal
-from pydantic import BaseModel, Field, ValidationError
-
-
-class Metric(BaseModel):
-    """큰 숫자 칸 하나"""
-
-    type: Literal["metric"]
-    label: str = Field(description="칸 이름. 예: 총 지출")
-    value: str = Field(description="보여 줄 값. 예: 8만 원")
-
-
-class BulletList(BaseModel):
-    """글머리 목록"""
-
-    type: Literal["list"]
-    title: str = Field(description="목록 제목")
-    items: list[str] = Field(description="목록의 항목들")
-
-
-class Table(BaseModel):
-    """표"""
-
-    type: Literal["table"]
-    columns: list[str] = Field(description="열 이름들")
-    rows: list[list[str]] = Field(description="행들. 각 행은 열 개수와 같은 길이의 글자 목록")
-
-
-class Screen(BaseModel):
-    """화면 하나: 제목과 블록들"""
-
-    title: str = Field(description="화면 제목")
-    blocks: list[Metric | BulletList | Table] = Field(description="위에서 아래로 보여 줄 블록들")
-
-
-screen = Screen(
-    title="이번 주 지출",
-    blocks=[
-        Metric(type="metric", label="총 지출", value="8만 원"),
-        Table(type="table", columns=["항목", "금액"], rows=[["식비", "5만 원"], ["교통비", "2만 원"], ["커피", "1만 원"]]),
-        BulletList(type="list", title="메모", items=["식비가 가장 큼", "커피를 줄이면 좋음"]),
-    ],
-)
-
-print("화면 제목:", screen.title)
-print("블록 개수:", len(screen.blocks))
-for block in screen.blocks:
-    print(" -", block.type, "/", type(block).__name__)
-
-print("\n[딕셔너리로 바꾸면]")
-print(screen.model_dump()["blocks"][0])
-
-print("\n[딕셔너리에서 다시 만들기: 종류가 type 칸으로 구분됩니다]")
-data = {
-    "title": "예시",
-    "blocks": [
-        {"type": "metric", "label": "합계", "value": "10"},
-        {"type": "list", "title": "할 일", "items": ["a", "b"]},
-    ],
-}
-screen2 = Screen.model_validate(data)
-print([type(block).__name__ for block in screen2.blocks])
-
-print("\n[우리가 정하지 않은 종류가 오면]")
-try:
-    Screen.model_validate({"title": "x", "blocks": [{"type": "button", "label": "누르기"}]})
-except ValidationError:
-    print("검증 오류가 났어요. 정하지 않은 종류(button)는 받지 않습니다.")
-```
+`git mv`를 쓰면 Git이 이동으로 기록해서 파일 내용 기록이 이어집니다.
 
 ```bash
-python ui_blocks.py
+mkdir scripts
+for f in *.py; do
+  case "$f" in
+    chatbot.py|streamlit_app.py|db_chat.py) ;;
+    *) git mv "$f" scripts/ ;;
+  esac
+done
+ls
 ```
 
-예상 결과 (Claude를 부르지 않아 항상 같고, Pydantic 2.13.5에서 실행해 확인했습니다):
+예상 결과 (루트가 깔끔해집니다):
 
 ```text
-화면 제목: 이번 주 지출
-블록 개수: 3
- - metric / Metric
- - table / Table
- - list / BulletList
-
-[딕셔너리로 바꾸면]
-{'type': 'metric', 'label': '총 지출', 'value': '8만 원'}
-
-[딕셔너리에서 다시 만들기: 종류가 type 칸으로 구분됩니다]
-['Metric', 'BulletList']
-
-[우리가 정하지 않은 종류가 오면]
-검증 오류가 났어요. 정하지 않은 종류(button)는 받지 않습니다.
+__pycache__/       chatbot.py  README.md         scripts/
+chat_history.json  db_chat.py  requirements.txt  streamlit_app.py
 ```
 
-- 딕셔너리로 만든 주문서도 `type` 칸의 이름표를 보고 알맞은 블록 객체(`Metric`, `BulletList`)로 바뀝니다.
-- `button`처럼 우리가 만들지 않은 접시를 주문하면 오류가 납니다. Claude가 마음대로 새 접시를 만들 수 없다는 뜻이고, 이 방식이 안전한 이유입니다.
-- 사용하는 Pydantic 버전에 따라 오류 내용은 다를 수 있습니다.
+코드는 한 줄도 고치지 않았습니다. 대신 **실행 방법**이 바뀝니다. 프로젝트 최상위 폴더에서 실행합니다.
 
-| 증상                                              | 원인과 해결                                                             |
-| ------------------------------------------------- | ----------------------------------------------------------------------- |
-| `ModuleNotFoundError: No module named 'pydantic'` | 가상환경이 꺼져 있습니다. 프롬프트의 `(.venv)`를 확인합니다.            |
-| `TypeError: unsupported operand type(s) for \|`   | 파이썬 버전을 `python --version`으로 확인합니다. (3.12)                 |
-| 첫 줄에서 `ValidationError`                       | `Metric(type="metric", ...)`처럼 `type`을 빠뜨리지 않았는지 확인합니다. |
+| 파일 종류                                                 | 실행 방법                                                          |
+| --------------------------------------------------------- | ------------------------------------------------------------------ |
+| `from chatbot import ...`가 있는 파일 (대부분)            | `python -m scripts.파일이름` (`.py`는 빼고, 폴더와 파일 사이는 점) |
+| `chatbot`을 안 쓰는 파일 (`claude_hello`, `ui_claude` 등) | `python scripts/파일이름.py`                                       |
+| `ui_demo.py`                                              | `streamlit run scripts/ui_demo.py`                                 |
+| 루트의 `streamlit_app.py`                                 | `streamlit run streamlit_app.py` (그대로)                          |
 
-### 실습 3. 주문서를 화면으로 그리는 렌더러: `ui_demo.py`
+확인하고 커밋합니다.
 
-접시 종류마다 어느 Streamlit 부품으로 그릴지 정합니다. 이번에도 Claude는 쓰지 않고 직접 만든 예시 주문서 두 개로 연습합니다. 프로젝트 최상위 폴더에 `ui_demo.py`를 만듭니다.
+```bash
+python -m scripts.ui_safety_test
+python scripts/claude_hello.py
+git add .
+git commit -m "33: 연습 파일을 scripts 폴더로 정리"
+git push -u origin 33
+```
+
+예상 결과: `ui_safety_test`는 브랜치 32와 같은 출력이 나옵니다. `claude_hello.py`는 Claude의 답이 오류 없이 나오면 정상입니다. push 끝에 `branch '33' set up to track 'origin/33'.`가 나옵니다.
+
+**참고:** README 24~32의 실행 명령(`python 파일이름.py`)은 **옛 위치 기준**입니다. 그 섹션의 연습 파일을 실행할 때는 위 표의 방법으로 바꿔서 실행합니다. 브랜치 01~32 자체는 옛 구조 그대로 남아 있습니다.
+
+| 증상                                             | 원인과 해결                                                                                                       |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `ModuleNotFoundError: No module named 'chatbot'` | `python scripts/이름.py`로 실행했습니다. `python -m scripts.이름`으로 실행합니다.                                 |
+| `FileNotFoundError: .streamlit/secrets.toml`     | 프로젝트 최상위 폴더에서 실행해야 합니다.                                                                         |
+| `git mv` 후 `ls`에 파일이 남음                   | 남기는 파일 3개(`chatbot.py`, `streamlit_app.py`, `db_chat.py`)만 남아야 합니다. 명령을 처음부터 다시 확인합니다. |
+
+### 질문과 답변
+
+**Q. 지금 파일이 너무 많다.**
+
+A. 맞습니다. 루트에 연습 파일이 약 60개 쌓여 있었습니다. 방법은 세 가지였습니다. (A) 앞으로 연습 파일을 하나로 합쳐 늘지 않게 하기, (B) 지난 연습 파일을 지우기, (C) 한 폴더로 옮기기. **C(폴더 이동)**를 선택했고, 폴더 이름은 `scripts`로 했습니다. 이 방법은 코드를 고치지 않고 파일만 옮길 수 있고, 실행 방법만 바뀝니다. (실습 1의 표 참고)
+
+**Q. 파일이 늘어도 상관없다. 단계적으로 하는 게 좋다.**
+
+A. 알겠습니다. 이번 브랜치도 단계마다 연습 파일을 따로 만들었고, 새 파일은 모두 `scripts/` 안에 둡니다. 한 파일에 합치면 앞 단계의 코드가 사라져서, 나중에 처음부터 복습할 때 단계를 따라가기 어렵기 때문입니다.
+
+**Q. `python -m scripts.ui_safety_test` 이 명령이 무엇인가?**
+
+A. `scripts` 폴더 안의 `ui_safety_test.py`를 실행하는 명령입니다.
+
+| 부분                     | 뜻                                                                                                              |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `python`                 | 파이썬으로 실행합니다.                                                                                          |
+| `-m`                     | 파일 경로가 아니라 **이름**으로 찾아서 실행하라는 옵션입니다.                                                   |
+| `scripts.ui_safety_test` | `scripts` 폴더 안의 `ui_safety_test`입니다. 폴더와 파일 사이는 `/`가 아니라 점(.)이고, `.py`는 붙이지 않습니다. |
+
+`python scripts/ui_safety_test.py`로 실행하면 파이썬은 `scripts` 폴더 안만 찾습니다. 그런데 이 파일은 `from chatbot import ...`로 **루트 폴더**의 `chatbot.py`를 써야 하니 `ModuleNotFoundError`가 납니다. `-m`으로 실행하면 파이썬이 지금 있는 폴더(프로젝트 최상위 폴더)에서부터 찾아서 `chatbot.py`를 찾습니다. 그래서 코드를 고치지 않고 파일만 옮길 수 있었습니다.
+
+외우는 규칙: 프로젝트 최상위 폴더에서 실행하고, `chatbot`을 가져다 쓰면 `python -m scripts.이름`, 안 쓰면 `python scripts/이름.py`입니다.
+
+### 실습 2. 도구 만들기: `scripts/tool_basic.py`
+
+함수를 `@tool`로 도구로 만들고 직접 불러 봅니다. Claude는 아직 부르지 않습니다.
 
 ```python
-# 주문서(Screen)를 화면으로 그리는 렌더러 (Streamlit 실습, API 호출 없음)
+# 도구(함수)를 @tool로 만들고 직접 불러 보기 (API 호출 없음)
 
-import streamlit as st
-from ui_blocks import Screen
-
-st.set_page_config(page_title="화면 블록 연습", page_icon="🧩")
+from langchain_core.tools import tool
 
 
-def render_block(block):
-    if block.type == "metric":
-        st.metric(block.label, block.value)
-    elif block.type == "list":
-        st.write("**" + block.title + "**")
-        for item in block.items:
-            st.write("- " + item)
-    elif block.type == "table":
-        rows = []
-        for row in block.rows:
-            rows.append(dict(zip(block.columns, row)))
-        st.table(rows)
+@tool
+def multiply(a: int, b: int) -> int:
+    """두 정수를 곱합니다."""
+    return a * b
 
 
-def render_screen(screen):
-    st.subheader(screen.title)
-    for block in screen.blocks:
-        render_block(block)
+@tool
+def count_chars(text: str) -> int:
+    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
+    return len(text)
 
 
-samples = {
-    "이번 주 지출": {
-        "title": "이번 주 지출",
-        "blocks": [
-            {"type": "metric", "label": "총 지출", "value": "8만 원"},
-            {
-                "type": "table",
-                "columns": ["항목", "금액"],
-                "rows": [["식비", "5만 원"], ["교통비", "2만 원"], ["커피", "1만 원"]],
-            },
-            {"type": "list", "title": "메모", "items": ["식비가 가장 큼", "커피를 줄이면 좋음"]},
-        ],
-    },
-    "오늘 할 일": {
-        "title": "오늘 할 일",
-        "blocks": [
-            {"type": "metric", "label": "남은 일", "value": "3개"},
-            {"type": "list", "title": "목록", "items": ["README 쓰기", "커밋하기", "산책하기"]},
-        ],
-    },
-}
+print("[도구의 이름표]")
+print("이름:", multiply.name)
+print("설명:", multiply.description)
+print("받는 값:", multiply.args)
 
-st.title("화면 블록 연습")
-choice = st.radio("예시 주문서를 고르세요", list(samples))
+print("\n[직접 실행하기]")
+print("17 x 23 =", multiply.invoke({"a": 17, "b": 23}))
+print("글자 수:", count_chars.invoke({"text": "안녕 파이썬"}))
 
-screen = Screen.model_validate(samples[choice])
-render_screen(screen)
-
-with st.expander("주문서(JSON) 보기"):
-    st.json(screen.model_dump())
+print("\n[잘못된 값을 주면]")
+try:
+    multiply.invoke({"a": "열", "b": 23})
+except Exception as e:
+    print("오류가 났어요:", type(e).__name__)
 ```
 
 ```bash
-streamlit run ui_demo.py
+python scripts/tool_basic.py
 ```
 
-예상 결과 (제 환경의 Streamlit 1.68.0에서 화면을 만들어 요소를 확인했습니다. 실제 모양은 화면에서 확인합니다):
+예상 결과 (Claude를 부르지 않아 항상 같고, 제 환경에서 같은 코드를 실행해 확인했습니다. 설치된 버전에 따라 `받는 값`의 모양이 조금 다를 수 있습니다.)
 
-1. 제목 `화면 블록 연습`과 선택 버튼 `이번 주 지출 / 오늘 할 일`.
-2. **이번 주 지출**: 소제목, 큰 숫자 칸(`총 지출 8만 원`), 항목·금액 표 3행, 굵은 `메모`와 목록 2개.
-3. **오늘 할 일**: 숫자 칸 `남은 일 3개`와 목록 3개. 이 주문서에는 표가 없어서 표는 나타나지 않습니다.
-4. 맨 아래 `주문서(JSON) 보기`를 누르면 주문서 내용이 펼쳐집니다.
+```text
+[도구의 이름표]
+이름: multiply
+설명: 두 정수를 곱합니다.
+받는 값: {'a': {'title': 'A', 'type': 'integer'}, 'b': {'title': 'B', 'type': 'integer'}}
 
-주문서가 바뀌면 화면이 바뀝니다. 같은 렌더러로 어떤 주문서든 그립니다. 끝낼 때는 터미널에서 `Ctrl+C`로 Streamlit을 멈춥니다.
+[직접 실행하기]
+17 x 23 = 391
+글자 수: 6
 
-| 증상                                               | 원인과 해결                                     |
-| -------------------------------------------------- | ----------------------------------------------- |
-| `ModuleNotFoundError: No module named 'ui_blocks'` | `ui_blocks.py`가 같은 폴더에 있는지 확인합니다. |
-| `streamlit: command not found`                     | 가상환경이 꺼져 있습니다.                       |
-| 화면이 안 바뀜                                     | `Ctrl+S`로 저장하고 브라우저를 새로고침합니다.  |
-
-### 실습 4. Claude가 주문서를 쓰게 하기: `ui_claude.py`
-
-**먼저 `ui_blocks.py`를 정리합니다.** `screen = Screen(`으로 시작하는 줄부터 파일 끝까지 지우고 클래스만 남깁니다. 최종 모양입니다.
-
-```python
-# 화면 블록 종류(접시)를 양식으로 만들기
-
-from typing import Literal
-from pydantic import BaseModel, Field
-
-
-class Metric(BaseModel):
-    """큰 숫자 칸 하나"""
-
-    type: Literal["metric"]
-    label: str = Field(description="칸 이름. 예: 총 지출")
-    value: str = Field(description="보여 줄 값. 예: 8만 원")
-
-
-class BulletList(BaseModel):
-    """글머리 목록"""
-
-    type: Literal["list"]
-    title: str = Field(description="목록 제목")
-    items: list[str] = Field(description="목록의 항목들")
-
-
-class Table(BaseModel):
-    """표"""
-
-    type: Literal["table"]
-    columns: list[str] = Field(description="열 이름들")
-    rows: list[list[str]] = Field(description="행들. 각 행은 열 개수와 같은 길이의 글자 목록")
-
-
-class Screen(BaseModel):
-    """화면 하나: 제목과 블록들"""
-
-    title: str = Field(description="화면 제목")
-    blocks: list[Metric | BulletList | Table] = Field(description="위에서 아래로 보여 줄 블록들")
+[잘못된 값을 주면]
+오류가 났어요: ValidationError
 ```
 
-브랜치 31의 `with_structured_output(Review, include_raw=True)`와 같은 방식이고 양식만 `Screen`으로 바뀝니다. 프로젝트 최상위 폴더에 `ui_claude.py`를 만듭니다.
+- 도구는 **함수에 이름표(이름, 설명, 받는 값)가 붙은 것**입니다. 이 이름표가 다음 실습에서 Claude에게 전달됩니다.
+- 정수가 아닌 `"열"`을 주면 `ValidationError`가 납니다. 브랜치 31에서 본 Pydantic 검사와 같은 원리입니다.
+
+| 증상                                                    | 원인과 해결                                                                        |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `ModuleNotFoundError: No module named 'langchain_core'` | 가상환경이 꺼져 있습니다. `(.venv)`를 확인합니다.                                  |
+| `'StructuredTool' object is not callable`               | 도구는 `multiply(2, 3)`이 아니라 `multiply.invoke({"a": 2, "b": 3})`로 실행합니다. |
+| 설명이 비어 나옴                                        | 함수 첫 줄의 `"""설명"""`이 빠졌습니다.                                            |
+
+### 실습 3. Claude가 쪽지를 쓰게 하기: `scripts/tool_ask.py`
+
+Claude에게 도구를 보여 주고, 도구를 쓰라는 쪽지(`tool_calls`)가 오는지 봅니다. 이 단계에서도 **도구는 실행하지 않습니다.**
 
 ```python
-# Claude가 화면 주문서(Screen)를 쓰게 하기 (터미널 실습)
+# Claude에게 도구를 보여 주고, 쪽지(tool_calls)가 오는지 보기 (터미널 실습)
 
-import json
 import tomllib
 import anthropic
 from langchain_anthropic import ChatAnthropic
-from ui_blocks import Screen
+from langchain_core.tools import tool
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
+
+@tool
+def multiply(a: int, b: int) -> int:
+    """두 정수를 곱합니다."""
+    return a * b
+
+
+@tool
+def count_chars(text: str) -> int:
+    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
+    return len(text)
+
+
 llm = ChatAnthropic(
     model="claude-haiku-5-5",
     api_key=secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1500,
+    max_tokens=1000,
 )
-screen_llm = llm.with_structured_output(Screen, include_raw=True)
+llm_with_tools = llm.bind_tools([multiply, count_chars])
 
 questions = [
-    "이번 주 지출을 정리해 줘. 식비 5만 원, 교통비 2만 원, 커피 1만 원.",
-    "파이썬을 처음 배우는 사람을 위한 3단계 학습 계획을 만들어 줘.",
-    "안녕?",
+    "17 곱하기 23은 얼마야?",
+    "'안녕 파이썬'은 몇 글자야?",
+    "오늘 기분이 어때?",
 ]
 
 for question in questions:
@@ -329,137 +252,270 @@ for question in questions:
     print("질문:", question)
 
     try:
-        result = screen_llm.invoke(
-            "사용자의 요청에 맞는 화면을 블록으로 구성해 주세요. "
-            "숫자 하나를 강조할 때는 metric, 항목 나열은 list, 항목별 비교는 table을 쓰세요. "
-            "표의 각 행은 열 개수와 같은 길이로 만드세요.\n\n"
-            f"요청: {question}"
-        )
+        answer = llm_with_tools.invoke(question)
     except anthropic.APIError as e:
         print("Claude 호출 중 오류가 났어요:", e)
         continue
 
-    usage = result["raw"].usage_metadata
-    print(f"입력 {usage['input_tokens']} Token, 출력 {usage['output_tokens']} Token")
-
-    if result["parsing_error"] is not None:
-        print("양식에 맞지 않는 주문서가 왔어요:", result["parsing_error"])
-        continue
-
-    screen = result["parsed"]
-    print("화면 제목:", screen.title)
-    print("블록 종류:", [block.type for block in screen.blocks])
-    print(json.dumps(screen.model_dump(), ensure_ascii=False, indent=2))
+    print("글로 한 답:", repr(answer.content))
+    print("쪽지 개수:", len(answer.tool_calls))
+    for call in answer.tool_calls:
+        print(" - 도구:", call["name"], "/ 값:", call["args"], "/ 번호:", call["id"])
 ```
 
 ```bash
-python ui_claude.py
+python scripts/tool_ask.py
 ```
 
-실제로 실행한 결과의 요약입니다. (내용과 Token 수는 실행할 때마다 다를 수 있습니다.)
-
-| 질문                     | 블록 종류                     | 입력 / 출력 Token |
-| ------------------------ | ----------------------------- | ----------------- |
-| 이번 주 지출을 정리해 줘 | `['metric', 'table']`         | 1204 / 162        |
-| 파이썬 3단계 학습 계획   | `['metric', 'table', 'list']` | 1198 / 561        |
-| 안녕?                    | `['list']`                    | 1164 / 109        |
+예상 결과 (Claude를 실제로 호출하므로 글과 번호는 달라질 수 있습니다. 쪽지의 모양은 제 환경에서 확인했고, 실제 응답은 예상입니다.)
 
 ```text
-질문: 이번 주 지출을 정리해 줘. 식비 5만 원, 교통비 2만 원, 커피 1만 원.
-화면 제목: 이번 주 지출 정리
-블록 종류: ['metric', 'table']
-{
-  "title": "이번 주 지출 정리",
-  "blocks": [
-    { "type": "metric", "label": "이번 주 총 지출", "value": "8만 원" },
-    { "type": "table", "columns": ["항목", "금액"], "rows": [["식비", "5만 원"], ["교통비", "2만 원"], ["커피", "1만 원"]] }
-  ]
-}
+질문: 17 곱하기 23은 얼마야?
+글로 한 답: ''   (또는 짧은 글)
+쪽지 개수: 1
+ - 도구: multiply / 값: {'a': 17, 'b': 23} / 번호: toolu_...
+
+질문: '안녕 파이썬'은 몇 글자야?
+쪽지 개수: 1
+ - 도구: count_chars / 값: {'text': '안녕 파이썬'} / 번호: toolu_...
+
+질문: 오늘 기분이 어때?
+글로 한 답: '저는 AI라서...' 같은 보통의 답
+쪽지 개수: 0
 ```
 
-(실제 출력은 JSON이 줄마다 펼쳐져서 더 깁니다.)
+- 질문에 맞는 도구를 Claude가 고릅니다. 고르는 근거는 우리가 쓴 **함수 설명**입니다.
+- 도구가 필요 없는 질문에는 쪽지 없이 글로만 답합니다. 도구를 쓸지는 Claude가 정합니다.
 
-- 같은 코드인데 **질문에 따라 블록 구성이 달라집니다.** 지출은 숫자 칸과 표, 학습 계획은 숫자 칸·표·목록, 인사는 목록 하나였습니다. 구성은 Claude가 정하므로 실행할 때마다 다를 수 있습니다.
-- `A 또는 B 또는 C`로 묶은 양식도 Claude가 잘 채웠습니다.
-- 입력 Token이 `안녕?` 같은 한 줄 질문에도 1,100대로 나옵니다. 양식 설명과 지시문이 질문과 함께 전달되기 때문이라고 보이지만, 정확한 전달 방식은 확인하지 못했습니다.
+**Q. `391`이라는 계산 결과는 어디에도 없습니다. Claude는 "multiply에 17, 23을 넣어 주세요"라고 요청만 했습니다. 실제 계산은 다음 단계에서 우리가 합니다. 이게 무슨 의미이지?**
 
-| 증상                                       | 원인과 해결                                                            |
-| ------------------------------------------ | ---------------------------------------------------------------------- |
-| `ImportError: cannot import name 'Screen'` | `ui_blocks.py`가 같은 폴더에 있고 클래스 4개가 남아 있는지 확인합니다. |
-| `Claude 호출 중 오류가 났어요: ...`        | 키(`ANTHROPIC_API_KEY`), 모델 이름, 인터넷을 확인합니다.               |
-| `양식에 맞지 않는 주문서가 왔어요: ...`    | 정상 처리된 것입니다. 반복되면 문구를 확인합니다.                      |
+A. Claude가 계산을 한 것이 아니라 **계산해 달라고 부탁만 했다**는 뜻입니다. 식당으로 비유하면 종업원(Claude)이 주문을 받고 주방(우리 프로그램)에 쪽지를 넘겼는데, 쪽지에는 "17 × 23 계산해 주세요"라고만 적혀 있고 **답은 없습니다.** 화면의 `쪽지 개수: 1`, `도구: multiply / 값: {'a': 17, 'b': 23}`에는 도구 이름과 넣을 값뿐이고, `391`은 어디에도 찍히지 않았습니다. 곱셈을 실제로 실행하는 `multiply` 함수는 이 단계에서 **한 번도 불리지 않았습니다.**
 
-### 실습 5. `chatbot.py`로 정리: `ui_func_test.py`
+이렇게 나누는 이유는, Claude는 우리 컴퓨터 안의 함수를 **직접 실행할 수 없고** 글로 요청만 할 수 있기 때문입니다. 그래서 실행은 우리 프로그램이 하고, 무엇을 실행할지도 우리가 정합니다. (정하지 않은 도구는 부를 수 없습니다.) 다음 실습에서 쪽지를 읽고 → 우리가 `multiply.invoke(...)`로 진짜 실행하고 → 결과 `391`을 Claude에게 돌려주면 → Claude가 최종 답을 씁니다.
 
-접시 양식과 주문서 함수를 `chatbot.py` 맨 끝에 추가합니다. 브랜치 31에서 `Literal`, `BaseModel`, `Field` import를 이미 넣었으므로 import는 더하지 않습니다. 화면을 그리는 렌더러는 넣지 않습니다. (실습 7에서 최종 모양의 `generate_screen`과 `fix_screen`을 다룹니다.)
+| 증상                                         | 원인과 해결                                                                        |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `FileNotFoundError: .streamlit/secrets.toml` | 프로젝트 최상위 폴더에서 실행해야 합니다.                                          |
+| `Claude 호출 중 오류가 났어요: ...`          | 키(`ANTHROPIC_API_KEY`), 모델 이름, 인터넷을 확인합니다.                           |
+| 곱셈 질문인데 쪽지 개수가 0                  | Claude가 직접 계산해 글로 답한 경우입니다. 정상일 수 있고, 한 번 더 실행해 봅니다. |
 
-```python
-class Metric(BaseModel):
-    """큰 숫자 칸 하나"""
+### 실습 4. 한 바퀴 돌리기: `scripts/tool_loop.py`
 
-    type: Literal["metric"]
-    label: str = Field(description="칸 이름. 예: 총 지출")
-    value: str = Field(description="보여 줄 값. 예: 8만 원")
+쪽지대로 **도구를 실제로 실행**하고, 결과를 Claude에게 돌려줘서 **최종 답**까지 받습니다.
 
+대화 목록(`messages`)의 순서가 중요합니다.
 
-class BulletList(BaseModel):
-    """글머리 목록"""
-
-    type: Literal["list"]
-    title: str = Field(description="목록 제목")
-    items: list[str] = Field(description="목록의 항목들")
-
-
-class Table(BaseModel):
-    """표"""
-
-    type: Literal["table"]
-    columns: list[str] = Field(description="열 이름들")
-    rows: list[list[str]] = Field(description="행들. 각 행은 열 개수와 같은 길이의 글자 목록")
-
-
-class Screen(BaseModel):
-    """화면 하나: 제목과 블록들"""
-
-    title: str = Field(description="화면 제목")
-    blocks: list[Metric | BulletList | Table] = Field(description="위에서 아래로 보여 줄 블록들")
-
-
-def make_screen_llm(llm):
-    return llm.with_structured_output(Screen, include_raw=True)
-
-
-def generate_screen(screen_llm, request):
-    # 돌려주는 값: (주문서 또는 None, 입력 Token, 출력 Token, 안내 글)
-    if request.strip() == "":
-        return None, 0, 0, "요청이 비어 있어요."
-
-    result = screen_llm.invoke(
-        "사용자의 요청에 맞는 화면을 블록으로 구성해 주세요. "
-        "숫자 하나를 강조할 때는 metric, 항목 나열은 list, 항목별 비교는 table을 쓰세요. "
-        "표의 각 행은 열 개수와 같은 길이로 만드세요.\n\n"
-        f"요청: {request}"
-    )
-
-    usage = result["raw"].usage_metadata
-    in_tokens = usage["input_tokens"]
-    out_tokens = usage["output_tokens"]
-
-    if result["parsing_error"] is not None:
-        return None, in_tokens, out_tokens, f"양식에 맞지 않는 주문서가 왔어요: {result['parsing_error']}"
-
-    return result["parsed"], in_tokens, out_tokens, ""
+```text
+1. 사람이 한 말       (HumanMessage)
+2. Claude의 쪽지      (first, 도구를 불러 달라는 요청)
+3. 우리의 결과 쪽지   (ToolMessage, 결과 391)
 ```
 
-Claude 호출 오류(`anthropic.APIError`)는 함수 안에서 잡지 않고 부르는 쪽이 잡습니다. 지금까지와 같은 방식입니다. 프로젝트 최상위 폴더에 `ui_func_test.py`를 만듭니다.
+이 순서로 다시 Claude에게 보내야 Claude가 흐름을 이해하고 최종 답을 씁니다.
 
 ```python
-# chatbot.py의 주문서 함수 테스트 (터미널 실습)
+# 도구를 실제로 실행하고 결과를 돌려줘서 최종 답까지 받기 (한 바퀴, 터미널 실습)
 
 import tomllib
 import anthropic
 from langchain_anthropic import ChatAnthropic
-from chatbot import generate_screen, make_screen_llm
+from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import tool
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+
+@tool
+def multiply(a: int, b: int) -> int:
+    """두 정수를 곱합니다."""
+    return a * b
+
+
+@tool
+def count_chars(text: str) -> int:
+    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
+    return len(text)
+
+
+tools = [multiply, count_chars]
+tools_by_name = {}
+for t in tools:
+    tools_by_name[t.name] = t
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+llm_with_tools = llm.bind_tools(tools)
+
+question = "17 곱하기 23은 얼마야?"
+print("질문:", question)
+
+messages = [HumanMessage(question)]
+
+try:
+    # 1) Claude가 쪽지를 씁니다.
+    first = llm_with_tools.invoke(messages)
+    messages.append(first)
+    print("\n[1] 쪽지 개수:", len(first.tool_calls))
+
+    # 2) 쪽지대로 우리가 도구를 실행하고, 결과를 쪽지로 돌려줍니다.
+    for call in first.tool_calls:
+        result = tools_by_name[call["name"]].invoke(call["args"])
+        print(f"[2] 실행: {call['name']}({call['args']}) -> {result}")
+        messages.append(ToolMessage(content=str(result), tool_call_id=call["id"]))
+
+    # 3) 결과를 본 Claude가 최종 답을 씁니다.
+    final = llm_with_tools.invoke(messages)
+    print("\n[3] 최종 답:", final.content)
+    print("    (이번에 온 쪽지 개수:", len(final.tool_calls), ")")
+except anthropic.APIError as e:
+    print("Claude 호출 중 오류가 났어요:", e)
+```
+
+```bash
+python scripts/tool_loop.py
+```
+
+예상 결과 (실제 Claude 응답이라 `[3]`의 문장은 달라질 수 있습니다. 흐름은 가짜 Claude로 시험해 확인했고, 실제 응답은 예상입니다.)
+
+```text
+질문: 17 곱하기 23은 얼마야?
+
+[1] 쪽지 개수: 1
+[2] 실행: multiply({'a': 17, 'b': 23}) -> 391
+
+[3] 최종 답: 17 × 23 = 391입니다.
+    (이번에 온 쪽지 개수: 0 )
+```
+
+- `[2]`에서 **처음으로 `391`이 나옵니다.** 우리 프로그램의 `multiply`가 진짜 실행된 결과입니다.
+- `[3]`의 최종 답은 Claude가 도구 결과를 보고 쓴 문장입니다. 쪽지가 0장이면 더 부탁할 게 없다는 뜻입니다.
+- Claude를 **두 번** 불렀습니다. (쪽지 받기 1번, 최종 답 1번) 그래서 도구를 쓰면 Token과 비용이 더 듭니다.
+
+**Q. 흐름이 잘 머리에 들어오지 않는다.**
+
+A. 3번 말이 오가는 대화로 생각하면 됩니다. 식당 주문으로 풀면 **손님**은 사용자, **종업원**은 Claude(계산기가 없음), **주방**은 우리 프로그램(`multiply` 계산기가 있음)입니다.
+
+| 순서 | 누가                  | 무엇을                                        | 코드                                      |
+| ---- | --------------------- | --------------------------------------------- | ----------------------------------------- |
+| ①    | 종업원(Claude) → 주방 | "계산기로 17×23을 눌러 주세요" 쪽지를 씁니다. | `first = llm_with_tools.invoke(messages)` |
+| ②    | 주방(우리 프로그램)   | 쪽지대로 진짜 계산기를 눌러 `391`을 얻습니다. | `tools_by_name[...].invoke(...)`          |
+| ③    | 주방 → 종업원         | "결과는 391입니다" 쪽지를 돌려줍니다.         | `ToolMessage(...)`                        |
+| ④    | 종업원 → 손님         | 결과를 보고 "391입니다"라고 말합니다.         | `final = llm_with_tools.invoke(messages)` |
+
+그림으로 보면 이렇습니다.
+
+```text
+ Claude (종업원)                         우리 프로그램 (주방)
+ ┌──────────────────┐
+ │ ① 쪽지 쓰기      │
+ │ multiply, 17, 23 │ ───────────────▶ ┌──────────────────┐
+ └──────────────────┘                  │ ② 도구 실행      │
+                                       │ 17 × 23 = 391    │
+                                       └────────┬─────────┘
+                                                ▼
+ ┌──────────────────┐                  ┌──────────────────┐
+ │ ④ 최종 답 쓰기   │ ◀─────────────── │ ③ 결과 돌려주기  │
+ │ 391입니다        │                  │ ToolMessage: 391 │
+ └──────────────────┘                  └──────────────────┘
+```
+
+종업원(Claude)은 두 번 일합니다. 처음에는 부탁 쪽지를 쓰고, 결과를 받은 뒤에는 손님에게 할 말을 씁니다. 그 사이에 계산은 주방이 합니다. 두 번째로 부를 때 Claude는 기억이 없어서 **지금까지의 대화 전체**(`messages` 목록)를 다시 보여 줘야 하고, 그래서 사람의 말, Claude의 쪽지, 우리의 결과를 순서대로 쌓습니다. `tool_call_id`는 쪽지마다 붙은 번호표로, 쪽지가 여러 장일 때 어느 부탁에 대한 결과인지 짝을 맞춥니다.
+
+한 줄 요약: Claude가 부탁하고 → 우리가 실행하고 → 결과를 돌려주면 → Claude가 답합니다.
+
+| 증상                                                              | 원인과 해결                                                                         |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `[1] 쪽지 개수: 0`                                                | Claude가 직접 계산해 답한 경우입니다. 한 번 더 실행해 봅니다.                       |
+| `BadRequestError ... tool_use ids were found without tool_result` | 결과 쪽지를 빠뜨렸거나 `first`를 `messages`에 붙이지 않았습니다. 순서를 확인합니다. |
+| `KeyError: 'multiply'`                                            | `tools_by_name`에 도구가 담기지 않았습니다. `for t in tools:` 부분을 확인합니다.    |
+
+### 실습 5. `chatbot.py`로 정리: `scripts/tool_func_test.py`
+
+한 바퀴를 함수로 정리합니다. 질문 하나만 넣으면 **답, 실행한 도구 기록, Token**이 한 번에 나옵니다.
+
+`chatbot.py` 맨 위 `import` 줄들 사이에 아래 두 줄을 추가합니다. (이미 있어도 중복되어 오류가 나지 않습니다.)
+
+```python
+from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import tool
+```
+
+`chatbot.py` 맨 끝에 추가합니다. (이 코드는 실습 7에서 `run_tool_call`이 더해져 최종 모양이 됩니다. 최종 모양은 실습 7에 있습니다.)
+
+```python
+@tool
+def multiply(a: int, b: int) -> int:
+    """두 정수를 곱합니다."""
+    return a * b
+
+
+@tool
+def count_chars(text: str) -> int:
+    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
+    return len(text)
+
+
+tools = [multiply, count_chars]
+tools_by_name = {}
+for t in tools:
+    tools_by_name[t.name] = t
+
+
+def make_tool_llm(llm):
+    return llm.bind_tools(tools)
+
+
+def get_message_text(message):
+    # Claude의 답이 글자일 수도, 조각 목록일 수도 있어서 글자만 모아 줍니다.
+    if isinstance(message.content, str):
+        return message.content
+
+    texts = []
+    for block in message.content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            texts.append(block["text"])
+    return "".join(texts)
+
+
+def ask_with_tools(tool_llm, question):
+    # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
+    messages = [HumanMessage(question)]
+
+    first = tool_llm.invoke(messages)
+    messages.append(first)
+    in_tokens = first.usage_metadata["input_tokens"]
+    out_tokens = first.usage_metadata["output_tokens"]
+
+    steps = []
+    if len(first.tool_calls) == 0:
+        return get_message_text(first), steps, in_tokens, out_tokens
+
+    for call in first.tool_calls:
+        result = tools_by_name[call["name"]].invoke(call["args"])
+        steps.append({"name": call["name"], "args": call["args"], "result": result})
+        messages.append(ToolMessage(content=str(result), tool_call_id=call["id"]))
+
+    final = tool_llm.invoke(messages)
+    in_tokens = in_tokens + final.usage_metadata["input_tokens"]
+    out_tokens = out_tokens + final.usage_metadata["output_tokens"]
+    return get_message_text(final), steps, in_tokens, out_tokens
+```
+
+Claude의 답은 글자 하나일 수도, 조각 목록(`[{"type": "text", "text": "..."}]`)일 수도 있어서 글자만 뽑아 주는 `get_message_text`를 둡니다. Claude 호출 오류(`anthropic.APIError`)는 함수 안에서 잡지 않고 부르는 쪽이 잡습니다. 지금까지와 같은 방식입니다.
+
+`scripts/tool_func_test.py`를 만듭니다.
+
+```python
+# chatbot.py의 도구 함수 테스트 (터미널 실습)
+
+import tomllib
+import anthropic
+from langchain_anthropic import ChatAnthropic
+from chatbot import ask_with_tools, make_tool_llm
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
@@ -467,57 +523,75 @@ with open(".streamlit/secrets.toml", "rb") as file:
 llm = ChatAnthropic(
     model="claude-haiku-5-5",
     api_key=secrets["ANTHROPIC_API_KEY"],
-    max_tokens=1500,
+    max_tokens=1000,
 )
-screen_llm = make_screen_llm(llm)
+tool_llm = make_tool_llm(llm)
 
-requests = [
-    "다음 주 운동 계획을 요일별 표로 만들어 줘. 월·수·금만 운동해.",
-    "   ",
+questions = [
+    "17 곱하기 23은 얼마야?",
+    "'안녕 파이썬'은 몇 글자야?",
+    "오늘 기분이 어때?",
 ]
 
-for request in requests:
-    print("\n요청:", repr(request))
+for question in questions:
+    print("\n질문:", question)
 
     try:
-        screen, in_tokens, out_tokens, message = generate_screen(screen_llm, request)
+        answer, steps, in_tokens, out_tokens = ask_with_tools(tool_llm, question)
     except anthropic.APIError as e:
         print("Claude 호출 중 오류가 났어요:", e)
         continue
 
-    if screen is None:
-        print("만들지 못했어요:", message)
-    else:
-        print("화면 제목:", screen.title)
-        print("블록 종류:", [block.type for block in screen.blocks])
-        print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+    for step in steps:
+        print(f" 도구 실행: {step['name']}({step['args']}) -> {step['result']}")
+    print("답:", answer)
+    print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
 ```
+
+`chatbot`을 쓰는 파일이라 `-m` 방식으로 실행합니다.
 
 ```bash
-python ui_func_test.py
+python -m scripts.tool_func_test
 ```
 
-예상 결과 (첫 요청은 Claude를 호출한 결과라 내용이 다를 수 있고, 두 번째는 Claude를 부르지 않아 항상 같습니다):
+예상 결과 (Claude를 실제로 부르므로 문장과 Token 수는 달라집니다. 함수의 흐름은 가짜 Claude로 시험해 확인했고, 실제 응답은 예상입니다.)
 
 ```text
-요청: '다음 주 운동 계획을 요일별 표로 만들어 줘. 월·수·금만 운동해.'
-화면 제목: 다음 주 운동 계획
-블록 종류: ['table']
-입력 NNNN Token, 출력 NNN Token
+질문: 17 곱하기 23은 얼마야?
+ 도구 실행: multiply({'a': 17, 'b': 23}) -> 391
+답: 17 × 23 = 391입니다.
+입력 NNNN Token, 출력 NN Token
 
-요청: '   '
-만들지 못했어요: 요청이 비어 있어요.
+질문: '안녕 파이썬'은 몇 글자야?
+ 도구 실행: count_chars({'text': '안녕 파이썬'}) -> 6
+답: '안녕 파이썬'은 6글자입니다.
+입력 NNNN Token, 출력 NN Token
+
+질문: 오늘 기분이 어때?
+답: (보통의 대화 답)
+입력 NNN Token, 출력 NN Token
 ```
 
-| 증상                                                | 원인과 해결                                               |
-| --------------------------------------------------- | --------------------------------------------------------- |
-| `ImportError: cannot import name 'generate_screen'` | `chatbot.py` 끝에 추가하지 않았거나 저장하지 않았습니다.  |
-| `NameError: name 'BaseModel' is not defined`        | 브랜치 31의 `chatbot.py` 맨 위 import 두 줄을 확인합니다. |
-| `KeyError: 'raw'`                                   | `make_screen_llm`을 거치지 않고 일반 `llm`을 넘겼습니다.  |
+계산·글자 수 질문에서만 `도구 실행` 줄이 나옵니다. 도구를 쓴 질문은 Claude를 두 번 불러서 입력 Token이 더 큽니다.
 
-### 실습 6. 웹 앱에 "화면 구성" 화면
+| 증상                                               | 원인과 해결                                              |
+| -------------------------------------------------- | -------------------------------------------------------- |
+| `ImportError: cannot import name 'ask_with_tools'` | `chatbot.py` 끝에 추가하지 않았거나 저장하지 않았습니다. |
+| `NameError: name 'tool' is not defined`            | `chatbot.py` 위쪽 import 두 줄을 빠뜨렸습니다.           |
+| `ModuleNotFoundError: No module named 'chatbot'`   | `python -m scripts.tool_func_test`로 실행합니다.         |
 
-사이드바 선택지를 `["대화", "후기 분석", "화면 구성"]`으로 늘리고, "화면 구성"을 고르면 요청을 입력받아 주문서를 만들고 렌더러로 그린 뒤 `st.stop()`으로 멈춥니다. 렌더러(`render_block`, `render_screen`)는 `chatbot.py`가 아니라 화면 파일에 둡니다. 실습 7까지 반영한 `streamlit_app.py`의 최종 전체 코드입니다.
+### 실습 6. 웹 앱에 "도구 사용" 화면
+
+사이드바 `화면` 선택지에 **도구 사용**을 추가하고, 질문을 넣으면 실행한 도구 기록과 답을 보여 줍니다. 고친 곳은 4군데입니다.
+
+| 번호 | 위치                                | 내용                                      |
+| ---- | ----------------------------------- | ----------------------------------------- |
+| ①    | `from chatbot import (` 목록        | `ask_with_tools,`와 `make_tool_llm,` 추가 |
+| ②    | `review_llm = ...` 아래             | `tool_llm = make_tool_llm(llm)` 추가      |
+| ③    | `mode = st.radio(...)`              | 선택지에 `"도구 사용"` 추가               |
+| ④    | `if mode == "화면 구성":` 블록 아래 | `if mode == "도구 사용":` 블록 추가       |
+
+실습 7까지 반영한 `streamlit_app.py`의 최종 전체 코드입니다.
 
 ```python
 from langchain_anthropic import ChatAnthropic
@@ -531,6 +605,7 @@ from chatbot import (
     analyze_review,
     ask_chain_stream,
     ask_claude_stream,
+    ask_with_tools,
     auth_sign_in,
     auth_sign_out,
     auth_sign_up,
@@ -543,6 +618,7 @@ from chatbot import (
     limit_messages,
     make_review_llm,
     make_screen_llm,
+    make_tool_llm,
     personas,
 )
 
@@ -579,6 +655,7 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 review_llm = make_review_llm(llm)
+tool_llm = make_tool_llm(llm)
 screen_llm = make_screen_llm(
     ChatAnthropic(
         model="claude-haiku-5-5",
@@ -662,7 +739,7 @@ with st.sidebar:
         st.session_state["total_output"] = 0
         st.rerun()
 
-    mode = st.radio("화면", ["대화", "후기 분석", "화면 구성"])
+    mode = st.radio("화면", ["대화", "후기 분석", "화면 구성", "도구 사용"])
 
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
@@ -735,6 +812,37 @@ if mode == "화면 구성":
                 render_screen(screen)
                 if message != "":
                     st.info(message)
+                st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+
+    st.stop()
+
+# 도구 사용: Claude가 부탁한 도구를 우리가 실행하고, 결과를 본 Claude가 답합니다.
+if mode == "도구 사용":
+    st.subheader("도구 사용")
+    st.caption("곱셈이나 글자 수 세기처럼 도구가 필요한 질문을 해 보세요.")
+    tool_question = st.text_area("무엇이 궁금하세요?", height=100)
+
+    if st.button("물어보기"):
+        if tool_question.strip() == "":
+            st.warning("질문이 비어 있어요.")
+        else:
+            try:
+                answer, steps, in_tokens, out_tokens = ask_with_tools(tool_llm, tool_question.strip())
+            except anthropic.APIError as e:
+                st.error(f"Claude 호출 중 오류가 났어요: {e}")
+            else:
+                if len(steps) == 0:
+                    st.caption("이 질문에는 도구를 쓰지 않았어요.")
+                else:
+                    st.write("**실행한 도구**")
+                    for step in steps:
+                        if step["ok"]:
+                            st.write(f"- `{step['name']}({step['args']})` → {step['result']}")
+                        else:
+                            st.write(f"- `{step['name']}({step['args']})` → (실패) {step['result']}")
+
+                st.write("**답**")
+                st.write(answer)
                 st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
 
     st.stop()
@@ -838,244 +946,246 @@ streamlit run streamlit_app.py
 
 확인 순서와 예상 결과:
 
-1. 로그인하면 사이드바 `화면` 선택지가 **대화 / 후기 분석 / 화면 구성** 세 개로 보입니다. (화면에서 직접 확인했습니다.)
-2. **화면 구성**을 고르면 소제목, 설명 글, 입력칸, **화면 만들기** 버튼이 나오고 대화 입력창은 사라집니다.
-3. `다음 주 운동 계획을 월·수·금 요일별 표로 만들어 줘.`를 입력하고 **화면 만들기**를 누르면 소제목과 표가 그려집니다. (Claude의 답에 따라 내용은 달라집니다.)
-4. 다른 요청(예: 이번 달 지출 정리)을 넣으면 **다른 모양**(숫자 칸과 표 등)의 화면이 나올 수 있습니다.
-5. 입력칸을 비우고 누르면 노란 안내 `요청이 비어 있어요.`가 나옵니다.
-6. **대화**와 **후기 분석**은 이전처럼 동작합니다.
+1. 로그인하면 사이드바 `화면` 선택지가 **대화 / 후기 분석 / 화면 구성 / 도구 사용** 네 개로 보입니다.
+2. **도구 사용**을 고르면 소제목, 안내 글, 입력칸, **물어보기** 버튼이 나오고 대화 입력창은 사라집니다.
+3. 입력칸을 비우고 누르면 노란 안내 `질문이 비어 있어요.`가 나옵니다.
+4. `17 곱하기 23은 얼마야?`를 입력하고 누르면 **실행한 도구**에 `multiply({'a': 17, 'b': 23}) → 391`, **답**에 Claude의 문장, 맨 아래에 Token이 나옵니다. (문장은 달라집니다.)
+5. `오늘 기분이 어때?`를 물으면 `이 질문에는 도구를 쓰지 않았어요.`가 나오고 답만 나옵니다.
+6. **대화**로 돌아가면 이전처럼 동작합니다.
 
-가짜 함수로 화면 전환, 표·숫자 칸·목록 그리기, 빈 요청 안내, 다른 화면으로 돌아가기를 시험해 확인했습니다. Claude를 실제로 호출한 결과는 요청에 따라 달라집니다.
+가짜 함수로 화면 전환, 빈 질문 안내, 도구 실행 기록 표시, 실패한 도구 표시, 도구 없는 질문, 오류 처리, 대화로 복귀를 시험해 확인했습니다. 실제 Claude 응답은 요청에 따라 달라집니다.
 
-| 증상                                                | 원인과 해결                                                     |
-| --------------------------------------------------- | --------------------------------------------------------------- |
-| `ImportError: cannot import name 'generate_screen'` | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다. |
-| `NameError: name 'render_screen' is not defined`    | 위쪽의 `render_block`, `render_screen` 함수가 빠졌습니다.       |
-| 선택지에 `화면 구성`이 없음                         | `st.radio(...)` 줄을 확인합니다.                                |
+| 증상                                               | 원인과 해결                                                  |
+| -------------------------------------------------- | ------------------------------------------------------------ |
+| `ImportError: cannot import name 'ask_with_tools'` | `chatbot.py`에 함수를 추가하지 않았거나 저장하지 않았습니다. |
+| `NameError: name 'tool_llm' is not defined`        | ②의 `tool_llm = make_tool_llm(llm)` 줄이 빠졌습니다.         |
+| 선택지에 `도구 사용`이 없음                        | ③의 `st.radio(...)` 줄을 확인합니다.                         |
+| 도구 사용 화면 아래에 대화창이 같이 보임           | ④ 블록 끝의 `st.stop()`이 빠졌습니다.                        |
 
-### 실습 7. 안전장치: `ui_safety_test.py`
+### 실습 7. 안전장치: `scripts/tool_safety_test.py`
 
-Claude는 대체로 잘 쓰지만 가끔 이런 주문서를 쓸 수 있습니다. 어떻게 처리할지 정해 둡니다.
+Claude는 대체로 잘 쓰지만 가끔 이런 쪽지를 쓸 수 있습니다. 지금까지의 코드는 모두 오류로 앱이 멈춥니다. 어떻게 처리할지 정해 둡니다.
 
-| 문제                               | 처리                                                    |
-| ---------------------------------- | ------------------------------------------------------- |
-| 표의 한 행이 열 개수보다 짧거나 긺 | 짧으면 빈칸으로 채우고, 길면 잘라서 열 개수에 맞춥니다. |
-| 블록이 6개를 넘음                  | 앞의 6개만 보여 줍니다.                                 |
-| 열이나 행이 없는 빈 표             | 그 블록은 건너뜁니다.                                   |
-| 보여 줄 블록이 하나도 없음         | 그리지 않고 안내 글을 보여 줍니다.                      |
+| 문제                              | 처리                                                               |
+| --------------------------------- | ------------------------------------------------------------------ |
+| 없는 도구를 부탁함 (`delete_all`) | "알 수 없는 도구예요"라는 **결과 쪽지**를 돌려줍니다.              |
+| 값이 이상함 (`a`에 "열")          | "실행하지 못했어요"라는 결과 쪽지를 돌려줍니다.                    |
+| 쪽지가 너무 많음                  | 한 번에 **5개까지만** 실행하고, 나머지는 건너뛴 사실을 돌려줍니다. |
+| 최종 답이 비어 있음               | "답을 만들지 못했어요"라는 안내를 보여 줍니다.                     |
 
-`chatbot.py`의 `generate_screen`을 아래 두 함수로 통째로 바꿉니다. (같은 모양의 마지막 줄이 `analyze_review`에도 있으니 `generate_screen` 쪽만 바꿉니다.)
+핵심은 **오류도 "결과 쪽지"로 돌려준다**는 것입니다. Claude는 모든 부탁 쪽지에 결과를 받아야 하고, 쪽지가 5개를 넘어도 모든 쪽지에 결과 쪽지를 하나씩 만듭니다. 실패했다고 알려 주면 Claude가 사용자에게 사정을 설명할 수 있습니다.
+
+`chatbot.py`의 `ask_with_tools`를 통째로 지우고 아래 두 함수로 바꿉니다. 이것으로 `chatbot.py`의 도구 부분은 최종 모양이 됩니다. (`multiply`, `count_chars`, `tools_by_name`, `make_tool_llm`, `get_message_text`는 그대로 둡니다.)
 
 ```python
-def fix_screen(screen, max_blocks=6):
-    # 돌려주는 값: (고친 주문서 또는 None, 안내 글 목록)
-    notes = []
+def run_tool_call(call):
+    # 쪽지 한 장을 안전하게 실행합니다. 돌려주는 값: (결과 글자, 성공 여부)
+    tool_obj = tools_by_name.get(call["name"])
+    if tool_obj is None:
+        return f"알 수 없는 도구예요: {call['name']}", False
 
-    if len(screen.blocks) > max_blocks:
-        notes.append(f"블록이 {len(screen.blocks)}개라서 앞의 {max_blocks}개만 보여 줘요.")
-        screen.blocks = screen.blocks[:max_blocks]
+    try:
+        result = tool_obj.invoke(call["args"])
+    except Exception as e:
+        return f"도구를 실행하지 못했어요 ({type(e).__name__})", False
 
-    kept = []
-    for block in screen.blocks:
-        if block.type == "table":
-            width = len(block.columns)
-            if width == 0 or len(block.rows) == 0:
-                notes.append("비어 있는 표 하나는 건너뛰었어요.")
-                continue
-
-            fixed_rows = []
-            changed = 0
-            for row in block.rows:
-                if len(row) != width:
-                    changed = changed + 1
-                    row = (row + [""] * width)[:width]
-                fixed_rows.append(row)
-            block.rows = fixed_rows
-
-            if changed > 0:
-                notes.append(f"표에서 열 개수와 길이가 다른 행 {changed}개를 맞췄어요.")
-        kept.append(block)
-
-    if len(kept) == 0:
-        notes.append("보여 줄 블록이 없어요.")
-        return None, notes
-
-    screen.blocks = kept
-    return screen, notes
+    return str(result), True
 
 
-def generate_screen(screen_llm, request):
-    # 돌려주는 값: (주문서 또는 None, 입력 Token, 출력 Token, 안내 글)
-    if request.strip() == "":
-        return None, 0, 0, "요청이 비어 있어요."
+def ask_with_tools(tool_llm, question, max_calls=5):
+    # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
+    messages = [HumanMessage(question)]
 
-    result = screen_llm.invoke(
-        "사용자의 요청에 맞는 화면을 블록으로 구성해 주세요. "
-        "숫자 하나를 강조할 때는 metric, 항목 나열은 list, 항목별 비교는 table을 쓰세요. "
-        "표의 각 행은 열 개수와 같은 길이로 만드세요.\n\n"
-        f"요청: {request}"
-    )
+    first = tool_llm.invoke(messages)
+    messages.append(first)
+    in_tokens = first.usage_metadata["input_tokens"]
+    out_tokens = first.usage_metadata["output_tokens"]
 
-    usage = result["raw"].usage_metadata
-    in_tokens = usage["input_tokens"]
-    out_tokens = usage["output_tokens"]
+    steps = []
+    if len(first.tool_calls) == 0:
+        return get_message_text(first), steps, in_tokens, out_tokens
 
-    if result["parsing_error"] is not None:
-        return None, in_tokens, out_tokens, f"양식에 맞지 않는 주문서가 왔어요: {result['parsing_error']}"
+    for number, call in enumerate(first.tool_calls):
+        if number >= max_calls:
+            result, ok = f"한 번에 {max_calls}개까지만 실행해서 이 요청은 건너뛰었어요.", False
+        else:
+            result, ok = run_tool_call(call)
 
-    screen, notes = fix_screen(result["parsed"])
-    return screen, in_tokens, out_tokens, " ".join(notes)
+        steps.append({"name": call["name"], "args": call["args"], "result": result, "ok": ok})
+        status = "success" if ok else "error"
+        messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+
+    final = tool_llm.invoke(messages)
+    in_tokens = in_tokens + final.usage_metadata["input_tokens"]
+    out_tokens = out_tokens + final.usage_metadata["output_tokens"]
+
+    answer = get_message_text(final)
+    if answer == "":
+        answer = "도구 결과를 받았지만 답을 만들지 못했어요."
+    return answer, steps, in_tokens, out_tokens
 ```
 
-- `generate_screen`의 안내 글은 주문서가 `None`이면 **못 만든 이유**, 주문서가 있으면 **고친 내용**(고친 것이 없으면 빈 글자)입니다.
-- 웹 앱에서는 고친 내용이 있으면 파란 안내 상자(`st.info`)로 보여 주고, 주문서용 모델의 출력 한도를 `2000`으로 따로 둡니다. (실습 6의 최종 코드에 반영되어 있습니다. 앱의 기본 모델은 `max_tokens=1000`이라 긴 표가 중간에 잘릴 수 있기 때문입니다.)
+실행 기록(`steps`)에 `"ok"` 칸이 새로 생겼습니다. 성공이면 `True`입니다. 웹 앱은 실습 6의 최종 코드처럼 실패한 도구를 `(실패)`로 표시합니다.
 
-프로젝트 최상위 폴더에 `ui_safety_test.py`를 만듭니다. Claude를 부르지 않고 일부러 이상한 주문서로 시험합니다.
+Claude를 부르지 않고, 쪽지를 일부러 이상하게 쓰는 **가짜 Claude**로 시험합니다. `scripts/tool_safety_test.py`를 만듭니다.
 
 ```python
-# 주문서 안전장치(fix_screen) 시험: Claude를 부르지 않습니다 (터미널 실습)
+# 도구 안전장치 시험: Claude를 부르지 않고 가짜 Claude로 시험합니다 (터미널 실습)
 
-from chatbot import BulletList, Metric, Screen, Table, fix_screen
+from langchain_core.messages import AIMessage
+from chatbot import ask_with_tools, run_tool_call
 
-print("[1] 행 길이가 틀린 표, 빈 표, 블록 9개")
-screen = Screen(
-    title="시험",
-    blocks=[
-        Table(type="table", columns=["a", "b"], rows=[["1", "2"], ["3"], ["4", "5", "6"]]),
-        Table(type="table", columns=[], rows=[]),
-        Metric(type="metric", label="l", value="v"),
-        BulletList(type="list", title="x1", items=["q"]),
-        BulletList(type="list", title="x2", items=["q"]),
-        BulletList(type="list", title="x3", items=["q"]),
-        BulletList(type="list", title="x4", items=["q"]),
-        BulletList(type="list", title="x5", items=["q"]),
-        BulletList(type="list", title="x6", items=["q"]),
-    ],
-)
-fixed, notes = fix_screen(screen)
-print("남은 블록 수:", len(fixed.blocks))
-print("첫 표의 행:", fixed.blocks[0].rows)
-for note in notes:
-    print(" -", note)
+print("[1] 도구 한 장씩 실행해 보기")
+cases = [
+    {"name": "multiply", "args": {"a": 17, "b": 23}},
+    {"name": "delete_all", "args": {}},
+    {"name": "multiply", "args": {"a": "열", "b": 23}},
+]
+for call in cases:
+    result, ok = run_tool_call(call)
+    print(f" {call['name']}({call['args']}) -> {result} / 성공: {ok}")
 
-print("\n[2] 블록이 하나도 없는 주문서")
-fixed, notes = fix_screen(Screen(title="빈 화면", blocks=[]))
-print("결과:", fixed)
-print("안내:", notes)
 
-print("\n[3] 문제가 없는 주문서")
-fixed, notes = fix_screen(Screen(title="정상", blocks=[Metric(type="metric", label="a", value="b")]))
-print("블록 수:", len(fixed.blocks))
-print("안내:", notes)
+class FakeToolLLM:
+    # Claude인 척하는 가짜입니다. 처음에는 정해 둔 쪽지를 쓰고, 결과를 받으면 짧게 답합니다.
+    def __init__(self, calls):
+        self.calls = calls
+
+    def invoke(self, messages):
+        usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+        if len(messages) == 1:
+            return AIMessage(content="", tool_calls=self.calls, usage_metadata=usage)
+
+        last = messages[-1]
+        return AIMessage(content=f"마지막 결과: {last.content} ({last.status})", usage_metadata=usage)
+
+
+print("\n[2] 없는 도구를 부탁하는 가짜 Claude")
+fake = FakeToolLLM([{"name": "delete_all", "args": {}, "id": "t1"}])
+answer, steps, _, _ = ask_with_tools(fake, "아무거나")
+print("답:", answer)
+print("기록:", steps)
+
+print("\n[3] 쪽지를 7장 쓰는 가짜 Claude (한 번에 5개까지만)")
+calls = []
+for number in range(7):
+    calls.append({"name": "multiply", "args": {"a": number, "b": 2}, "id": f"t{number}"})
+fake = FakeToolLLM(calls)
+answer, steps, _, _ = ask_with_tools(fake, "아무거나")
+print("실행 성공 개수:", len([s for s in steps if s["ok"]]))
+print("건너뜀:", [s["result"] for s in steps if not s["ok"]])
 ```
 
 ```bash
-python ui_safety_test.py
+python -m scripts.tool_safety_test
+python -m scripts.tool_func_test
 ```
 
-예상 결과 (Claude를 부르지 않아 항상 같고, 같은 로직을 실행해 확인했습니다):
+예상 결과 (`tool_safety_test`는 Claude를 부르지 않아 항상 같고, 같은 코드를 실행해 확인했습니다.)
 
 ```text
-[1] 행 길이가 틀린 표, 빈 표, 블록 9개
-남은 블록 수: 5
-첫 표의 행: [['1', '2'], ['3', ''], ['4', '5']]
- - 블록이 9개라서 앞의 6개만 보여 줘요.
- - 표에서 열 개수와 길이가 다른 행 2개를 맞췄어요.
- - 비어 있는 표 하나는 건너뛰었어요.
+[1] 도구 한 장씩 실행해 보기
+ multiply({'a': 17, 'b': 23}) -> 391 / 성공: True
+ delete_all({}) -> 알 수 없는 도구예요: delete_all / 성공: False
+ multiply({'a': '열', 'b': 23}) -> 도구를 실행하지 못했어요 (ValidationError) / 성공: False
 
-[2] 블록이 하나도 없는 주문서
-결과: None
-안내: ['보여 줄 블록이 없어요.']
+[2] 없는 도구를 부탁하는 가짜 Claude
+답: 마지막 결과: 알 수 없는 도구예요: delete_all (error)
+기록: [{'name': 'delete_all', 'args': {}, 'result': '알 수 없는 도구예요: delete_all', 'ok': False}]
 
-[3] 문제가 없는 주문서
-블록 수: 1
-안내: []
+[3] 쪽지를 7장 쓰는 가짜 Claude (한 번에 5개까지만)
+실행 성공 개수: 5
+건너뜀: ['한 번에 5개까지만 실행해서 이 요청은 건너뛰었어요.', '한 번에 5개까지만 실행해서 이 요청은 건너뛰었어요.']
 ```
 
-- [1]에서 블록 9개 중 앞의 6개(표 2, 숫자 칸 1, 목록 3)만 남기고, 그중 빈 표 1개를 건너뛰어서 **5개**가 남습니다.
-- `['3']`은 `['3', '']`로, `['4', '5', '6']`은 `['4', '5']`로 맞춰졌습니다.
+두 번째 명령(`tool_func_test`)은 실제 Claude를 부르는 실습 5의 테스트라서, 안전장치를 넣은 뒤에도 **여전히 잘 되는지** 확인하는 용도입니다.
 
-| 증상                                           | 원인과 해결                                                                                                           |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `ImportError: cannot import name 'fix_screen'` | `chatbot.py`에 두 함수를 모두 넣었는지 확인합니다.                                                                    |
-| `analyze_review`가 이상해짐                    | `analyze_review`의 마지막 줄을 바꿨을 수 있습니다. `return result["parsed"], in_tokens, out_tokens, ""`로 되돌립니다. |
-| 파란 안내 상자가 안 나옴                       | 정상일 수 있습니다. Claude가 문제 없이 썼다는 뜻입니다.                                                               |
+- [1]에서 오류가 나도 프로그램이 멈추지 않고 결과 글자로 돌아옵니다.
+- [2]의 `(error)`는 결과 쪽지에 붙인 `status="error"` 표시입니다.
+- [3]에서 7개 중 5개만 실행되고 2개는 건너뛴 이유가 기록됩니다.
+
+| 증상                                              | 원인과 해결                                                                    |
+| ------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `ImportError: cannot import name 'run_tool_call'` | 두 함수를 넣지 않았거나 저장하지 않았습니다.                                   |
+| `KeyError: 'ok'` (웹 앱)                          | `chatbot.py`가 옛 `ask_with_tools`입니다. 실습 7의 코드로 바꿨는지 확인합니다. |
+| `[3]`에서 성공 개수가 7                           | `if number >= max_calls:` 부분을 확인합니다.                                   |
 
 ### 자주 발생하는 오류
 
-| 증상                                                | 원인과 해결                                                                                                        |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `ImportError: cannot import name 'Screen'`          | `ui_blocks.py`가 같은 폴더에 없거나 클래스가 지워졌습니다.                                                         |
-| `ValidationError` (우리가 정하지 않은 `type`)       | 접시 종류는 `metric`, `list`, `table`뿐입니다. 이름표 철자를 확인합니다.                                           |
-| 렌더러에서 `AttributeError`                         | 접시마다 칸이 다릅니다. `list`는 `title`, `items`, `table`은 `columns`, `rows`, `metric`은 `label`, `value`입니다. |
-| 표가 이상하게 나옴 (열과 행 길이 불일치)            | `fix_screen`을 거치지 않았습니다. `generate_screen`의 마지막 부분을 확인합니다.                                    |
-| `양식에 맞지 않는 주문서가 왔어요`                  | 정상 처리된 안내입니다. 답이 중간에 잘렸을 수 있으니 `max_tokens`를 확인합니다.                                    |
-| `ImportError: cannot import name 'generate_screen'` | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                    |
-| 화면을 바꿔도 변화가 없음                           | `mode` 변수와 `if mode == "화면 구성":` 블록의 `st.stop()`을 확인합니다.                                           |
-| `analyze_review`가 갑자기 이상해짐                  | `generate_screen`의 끝을 바꿀 때 같은 모양의 줄을 잘못 바꿨습니다.                                                 |
+| 증상                                                              | 원인과 해결                                                                                                                   |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `ModuleNotFoundError: No module named 'chatbot'`                  | `scripts/`의 파일을 `python scripts/이름.py`로 실행했습니다. `chatbot`을 쓰는 파일은 `python -m scripts.이름`으로 실행합니다. |
+| `'StructuredTool' object is not callable`                         | 도구는 `multiply(2, 3)`이 아니라 `multiply.invoke({"a": 2, "b": 3})`로 실행합니다.                                            |
+| 곱셈 질문인데 쪽지가 0장                                          | Claude가 직접 계산해 답했습니다. 정상일 수 있습니다.                                                                          |
+| `BadRequestError ... tool_use ids were found without tool_result` | 모든 쪽지에 결과 쪽지를 돌려주지 않았거나, Claude의 쪽지(`first`)를 `messages`에 붙이지 않았습니다.                           |
+| `KeyError: 'delete_all'` 같은 오류                                | 없는 도구를 `[...]`로 바로 찾았습니다. `.get(...)`으로 찾고 `None`이면 오류 결과를 돌려줍니다.                                |
+| `ValidationError` (도구 실행 중)                                  | Claude가 보낸 값이 타입과 맞지 않습니다. `try/except`로 잡아서 오류 결과로 돌려줍니다.                                        |
+| `NameError: name 'tool' is not defined`                           | `chatbot.py` 위쪽에 `from langchain_core.tools import tool`이 없습니다.                                                       |
+| `KeyError: 'ok'`                                                  | `ask_with_tools`가 옛 모양입니다. `steps`에 `"ok"` 칸이 있는지 확인합니다.                                                    |
+| `FileNotFoundError: .streamlit/secrets.toml`                      | 프로젝트 최상위 폴더에서 실행해야 합니다.                                                                                     |
 
 ### 확인 문제
 
-**문제 1.** Generative UI에서 Claude는 무엇을 하고, 우리 프로그램은 무엇을 합니까?
+**문제 1.** Tool Calling에서 Claude는 무엇을 하고, 우리 프로그램은 무엇을 합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Claude는 **어떤 블록(접시)을 어떤 데이터로 보여 줄지 주문서**를 씁니다. 우리 프로그램은 미리 만들어 둔 부품(`st.metric`, `st.table` 등)으로 그 주문서대로 **화면을 그립니다.** 접시의 종류는 우리가 정하므로 Claude는 새 접시를 만들 수 없습니다.
+Claude는 **어떤 도구를 어떤 값으로 실행해 달라는 쪽지**(`tool_calls`)를 씁니다. 실제로 도구(함수)를 **실행하는 것은 우리 프로그램**입니다. Claude는 우리 컴퓨터 안의 함수를 직접 실행할 수 없습니다. 그래서 무엇을 실행할지도 우리가 통제할 수 있습니다.
 
 </details>
 
-**문제 2.** 블록마다 `type: Literal["metric"]` 같은 이름표 칸을 두는 이유는 무엇입니까?
+**문제 2.** Claude가 도구를 고를 때 근거로 삼는 것은 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-주문서의 블록이 **어떤 접시인지 구별**하기 위해서입니다. 딕셔너리에서 만들 때 이 이름표를 보고 `Metric`, `BulletList`, `Table` 중 알맞은 객체로 바뀌고, 렌더러도 이 값으로 어떻게 그릴지 정합니다.
+도구의 **이름, 함수 설명(`"""..."""`), 받는 값의 타입 표시**입니다. 그래서 설명을 정확하게 써야 합니다.
 
 </details>
 
-**문제 3.** `blocks: list[Metric | BulletList | Table]`에서 `|`는 무슨 뜻입니까?
+**문제 3.** 도구를 실행한 뒤에 Claude를 한 번 더 부르는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-"또는"입니다. 블록 목록인데 각 블록은 숫자 칸 **또는** 목록 **또는** 표라는 뜻입니다.
+Claude의 첫 응답은 "도구를 실행해 주세요"라는 쪽지일 뿐 사용자에게 할 최종 답이 아닙니다. 도구 **결과를 `ToolMessage`로 돌려줘야** Claude가 그 결과를 보고 최종 답을 씁니다. Claude는 기억이 없으므로 이때 지금까지의 대화 목록(사람의 말, Claude의 쪽지, 결과 쪽지)을 순서대로 다시 보냅니다.
 
 </details>
 
-**문제 4.** 같은 코드인데 질문마다 화면 모양이 달라지는 이유는 무엇입니까?
+**문제 4.** `ToolMessage`의 `tool_call_id`는 왜 필요합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-화면의 구성(어떤 블록을 몇 개, 어떤 순서로 쓸지)을 **Claude가 요청 내용을 보고 정하기** 때문입니다. 우리 코드는 주문서를 그대로 그릴 뿐이라 주문서가 바뀌면 화면이 바뀝니다.
+쪽지가 여러 장일 때 **어느 부탁에 대한 결과인지 짝을 맞추기** 위해서입니다. 부탁 쪽지의 `id`를 결과 쪽지에 똑같이 적습니다. 결과가 빠진 부탁이 있으면 Claude가 오류를 냅니다.
 
 </details>
 
-**문제 5.** 표의 한 행이 `["3"]`처럼 열 개수(2)보다 짧을 때 `(row + [""] * width)[:width]`는 어떤 결과를 만듭니까?
+**문제 5.** 없는 도구나 이상한 값이 와도 앱이 멈추지 않게 하려면 어떻게 합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`["3", ""]`입니다. `row + [""] * 2`는 `["3", "", ""]`이고, 앞의 `width`(2)개만 남기면 `["3", ""]`입니다. 긴 행은 같은 식으로 잘려서, 항상 열 개수와 같은 길이가 됩니다.
+`tools_by_name.get(...)`으로 도구를 찾고 없으면 "알 수 없는 도구예요"를 결과로 돌려줍니다. 실행은 `try/except`로 감싸서 오류가 나도 "실행하지 못했어요"를 결과로 돌려줍니다. 두 경우 모두 **오류도 결과 쪽지로 돌려주고**(`status="error"`), 앱은 계속 진행합니다.
 
 </details>
 
-**문제 6.** 화면을 그리는 렌더러를 `chatbot.py`가 아니라 `streamlit_app.py`에 둔 이유는 무엇입니까?
+**문제 6.** `python -m scripts.tool_func_test`로 실행해야 하고 `python scripts/tool_func_test.py`로는 안 되는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`chatbot.py`는 화면과 상관없이 어디서나(터미널, 웹) 쓸 수 있는 "두뇌"로 두고, Streamlit에 의존하는 화면 코드는 화면 파일에 분리하기 위해서입니다. 이렇게 하면 터미널 테스트에서도 `chatbot.py`를 그대로 쓸 수 있습니다.
+이 파일이 루트 폴더의 `chatbot.py`를 `from chatbot import ...`로 가져다 쓰기 때문입니다. `python scripts/...`로 실행하면 파이썬은 `scripts` 폴더 안만 찾아서 `chatbot`을 못 찾습니다. `-m`으로 실행하면 프로젝트 최상위 폴더부터 찾아서 `chatbot.py`를 찾을 수 있습니다.
 
 </details>
 
 ### 핵심 정리
 
-- Generative UI는 AI의 출력이 글이 아니라 **화면**이 되는 방식입니다. Claude는 **주문서**를 쓰고, 앱은 **미리 만들어 둔 부품**으로 그립니다. 모델은 앱이 정한 목록에서 고를 뿐이라 예측할 수 있고 안전합니다.
-- 블록 종류는 Pydantic 양식 `class`로 만들고, `type` 이름표와 `A | B | C`로 구분합니다. 브랜치 31의 `with_structured_output`으로 Claude가 주문서를 쓰게 합니다.
-- 렌더러는 블록의 `type`에 따라 `st.metric`, `st.table` 등으로 그립니다. 주문서가 바뀌면 화면이 바뀝니다.
-- 두뇌(`chatbot.py`: 양식, 주문서 함수, `fix_screen`)와 화면(`streamlit_app.py`: 렌더러)을 나눕니다.
-- Claude가 쓴 주문서는 **검증하고 고쳐서** 씁니다. 행 길이 맞추기, 블록 수 제한, 빈 표 건너뛰기를 하고 고친 내용은 안내 글로 알려 줍니다.
-- 입력 Token에는 양식 설명이 함께 포함되어 한 줄 질문에도 1,100대가 나왔습니다.
-- 다음 브랜치(33)는 Tool Calling입니다.
+- Tool Calling은 Claude가 함수를 직접 실행하는 것이 아니라 **실행해 달라는 쪽지를 쓰고, 우리 프로그램이 실행하는** 방식입니다.
+- 함수는 `@tool`로 도구가 되고, 이름·설명·타입이 Claude에게 전달됩니다. `bind_tools`로 도구 목록을 붙입니다.
+- 한 바퀴는 **Claude 부탁 → 우리 실행 → 결과 돌려주기 → Claude 최종 답**이고, Claude를 두 번 부르므로 Token이 더 듭니다.
+- 대화 목록(`messages`)은 사람의 말, Claude의 쪽지, 결과 쪽지를 **순서대로** 쌓고, `tool_call_id`로 부탁과 결과의 짝을 맞춥니다.
+- Claude가 쓴 쪽지는 믿지 않고 **검증**합니다. 없는 도구, 이상한 값, 너무 많은 쪽지가 와도 오류도 결과 쪽지로 돌려줘서 앱이 멈추지 않게 합니다.
+- 연습 파일은 `scripts/`에 모읍니다. `chatbot`을 쓰는 파일은 `python -m scripts.이름`으로 실행합니다.
+- 다음 브랜치(34)는 여러 도구와 오류 처리입니다.

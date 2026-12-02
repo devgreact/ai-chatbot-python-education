@@ -3,6 +3,9 @@
 from typing import Literal
 from pydantic import BaseModel, Field
 
+from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.tools import tool
+
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 import json
 from datetime import datetime
@@ -372,3 +375,95 @@ def generate_screen(screen_llm, request):
 
     screen, notes = fix_screen(result["parsed"])
     return screen, in_tokens, out_tokens, " ".join(notes)
+
+@tool
+def multiply(a: int, b: int) -> int:
+    """두 정수를 곱합니다."""
+    return a * b
+
+
+@tool
+def count_chars(text: str) -> int:
+    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
+    return len(text)
+
+
+tools = [multiply, count_chars]
+tools_by_name = {}
+for t in tools:
+    tools_by_name[t.name] = t
+
+
+def make_tool_llm(llm):
+    return llm.bind_tools(tools)
+
+
+def get_message_text(message):
+    # Claude의 답이 글자일 수도, 조각 목록일 수도 있어서 글자만 모아 줍니다.
+    if isinstance(message.content, str):
+        return message.content
+
+    texts = []
+    for block in message.content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            texts.append(block["text"])
+    return "".join(texts)
+
+def run_tool_call(call):
+    # 쪽지 한 장을 안전하게 실행합니다. 돌려주는 값: (결과 글자, 성공 여부)
+    tool_obj = tools_by_name.get(call["name"])
+    if tool_obj is None:
+        return f"알 수 없는 도구예요: {call['name']}", False
+
+    try:
+        result = tool_obj.invoke(call["args"])
+    except Exception as e:
+        return f"도구를 실행하지 못했어요 ({type(e).__name__})", False
+
+    return str(result), True
+
+def run_tool_call(call):
+    # 쪽지 한 장을 안전하게 실행합니다. 돌려주는 값: (결과 글자, 성공 여부)
+    tool_obj = tools_by_name.get(call["name"])
+    if tool_obj is None:
+        return f"알 수 없는 도구예요: {call['name']}", False
+
+    try:
+        result = tool_obj.invoke(call["args"])
+    except Exception as e:
+        return f"도구를 실행하지 못했어요 ({type(e).__name__})", False
+
+    return str(result), True
+
+
+def ask_with_tools(tool_llm, question, max_calls=5):
+    # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
+    messages = [HumanMessage(question)]
+
+    first = tool_llm.invoke(messages)
+    messages.append(first)
+    in_tokens = first.usage_metadata["input_tokens"]
+    out_tokens = first.usage_metadata["output_tokens"]
+
+    steps = []
+    if len(first.tool_calls) == 0:
+        return get_message_text(first), steps, in_tokens, out_tokens
+
+    for number, call in enumerate(first.tool_calls):
+        if number >= max_calls:
+            result, ok = f"한 번에 {max_calls}개까지만 실행해서 이 요청은 건너뛰었어요.", False
+        else:
+            result, ok = run_tool_call(call)
+
+        steps.append({"name": call["name"], "args": call["args"], "result": result, "ok": ok})
+        status = "success" if ok else "error"
+        messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+
+    final = tool_llm.invoke(messages)
+    in_tokens = in_tokens + final.usage_metadata["input_tokens"]
+    out_tokens = out_tokens + final.usage_metadata["output_tokens"]
+
+    answer = get_message_text(final)
+    if answer == "":
+        answer = "도구 결과를 받았지만 답을 만들지 못했어요."
+    return answer, steps, in_tokens, out_tokens

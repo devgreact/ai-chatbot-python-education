@@ -9,6 +9,7 @@ from chatbot import (
     analyze_review,
     ask_chain_stream,
     ask_claude_stream,
+    ask_with_tools,
     auth_sign_in,
     auth_sign_out,
     auth_sign_up,
@@ -21,6 +22,7 @@ from chatbot import (
     limit_messages,
     make_review_llm,
     make_screen_llm,
+    make_tool_llm,
     personas,
 )
 
@@ -57,6 +59,7 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 review_llm = make_review_llm(llm)
+tool_llm = make_tool_llm(llm)
 screen_llm = make_screen_llm(
     ChatAnthropic(
         model="claude-haiku-5-5",
@@ -140,11 +143,11 @@ with st.sidebar:
         st.session_state["total_output"] = 0
         st.rerun()
 
-    mode = st.radio("화면", ["대화", "후기 분석", "화면 구성"])
+    mode = st.radio("화면", ["대화", "후기 분석", "화면 구성", "도구 사용"])
 
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
-    
+
     engine = st.selectbox("엔진", ["Anthropic SDK", "LangChain"])
 
     limit_on = st.checkbox("기록 제한 사용", value=True)
@@ -217,6 +220,38 @@ if mode == "화면 구성":
 
     st.stop()
 
+# 도구 사용: Claude가 부탁한 도구를 우리가 실행하고, 결과를 본 Claude가 답합니다.
+if mode == "도구 사용":
+    st.subheader("도구 사용")
+    st.caption("곱셈이나 글자 수 세기처럼 도구가 필요한 질문을 해 보세요.")
+    tool_question = st.text_area("무엇이 궁금하세요?", height=100)
+
+    if st.button("물어보기"):
+        if tool_question.strip() == "":
+            st.warning("질문이 비어 있어요.")
+        else:
+            try:
+                answer, steps, in_tokens, out_tokens = ask_with_tools(tool_llm, tool_question.strip())
+            except anthropic.APIError as e:
+                st.error(f"Claude 호출 중 오류가 났어요: {e}")
+            else:
+                if len(steps) == 0:
+                    st.caption("이 질문에는 도구를 쓰지 않았어요.")
+                else:
+                    st.write("**실행한 도구**")
+                   
+                    for step in steps:
+                        if step["ok"]:
+                            st.write(f"- `{step['name']}({step['args']})` → {step['result']}")
+                        else:
+                            st.write(f"- `{step['name']}({step['args']})` → (실패) {step['result']}")
+                
+                st.write("**답**")
+                st.write(answer)
+                st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+
+    st.stop()
+
 # 지난 대화를 먼저 그립니다.
 for message in st.session_state["messages"]:
     with st.chat_message(message["role"]):
@@ -245,7 +280,7 @@ if prompt:
 
         try:
             with st.chat_message("assistant"):
-                
+
                 to_send = limit_messages(st.session_state.messages, max_pairs)
 
                 if engine == "LangChain":
@@ -265,7 +300,7 @@ if prompt:
             error_message = "서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
         except anthropic.APIStatusError as e:
             error_message = f"API 오류가 발생했어요. 상태 코드: {e.status_code}"
-            
+
         if error_message != "":
             st.session_state["messages"].pop()
             st.error(error_message + " 방금 질문은 취소되었습니다.")
