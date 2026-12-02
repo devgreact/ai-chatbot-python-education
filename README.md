@@ -1,173 +1,204 @@
-## 29. Python SDK로 저장 · 조회 · 삭제
+## 30. 로그인과 사용자별 RLS
 
-> 브랜치: `29` / 학습 시간: 2.5시간
+> 브랜치: `30` / 학습 시간: 4시간
 
 ### 목표
 
-- Python용 `supabase` 패키지를 설치하고 `create_client`로 Supabase에 연결합니다.
-- RLS가 켜진 표에 키로 접근하면 **행이 0개로 보이는** 이유를 확인하고, 임시 정책으로 풉니다.
-- `insert`(저장), `select`(조회), `delete`(삭제)를 Python으로 하고, SQL의 `INSERT`, `SELECT ... WHERE ... ORDER BY`, `DELETE`와 짝지어 이해합니다.
-- 저장·조회·삭제를 `chatbot.py`의 함수 세 개(`db_save_message`, `db_load_messages`, `db_delete_room`)로 묶습니다.
-- 대화 기록을 Supabase에 저장하는 터미널 챗봇을 만들고, **프로그램을 껐다 켜도 이전 대화를 기억하는지** 확인합니다.
+- Supabase **Auth**로 이메일과 비밀번호 회원가입·로그인을 Python에서 합니다.
+- `messages` 표에 `user_id` 열을 더하고, 브랜치 29의 **임시 정책**을 지운 뒤 **사용자별 정책**으로 바꿉니다.
+- 로그인하지 않은 사람, 사용자 1, 사용자 2로 접근해서 **서로의 대화가 분리되는지** 직접 확인합니다.
+- `chatbot.py`의 저장 함수에 `user_id`를 반영하고 로그인 함수 세 개를 추가합니다.
+- 터미널 챗봇과 웹 앱(`streamlit_app.py`)에 로그인을 붙이고, 웹 앱의 대화를 DB에 저장·불러오게 합니다.
+- Streamlit Community Cloud에 새 앱을 만들어 **배포 환경에서도 같은 동작인지** 확인합니다.
 
 ### 핵심 개념
 
-| 개념                                       | 설명                                                                                                                                                              |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `supabase` 패키지                          | Python에서 Supabase를 쓰게 해 주는 도구입니다. `pip install supabase`로 설치합니다.                                                                               |
-| `create_client(주소, 키)`                  | Supabase와 연결된 **클라이언트**를 만듭니다. 이후 이 클라이언트로 요청을 보냅니다.                                                                                |
-| `.table("표")`                             | SQL의 `FROM 표`입니다.                                                                                                                                            |
-| `.select("열1, 열2")`                      | SQL의 `SELECT 열1, 열2`입니다. `"*"`는 모든 열입니다.                                                                                                             |
-| `.eq("열", 값)`                            | SQL의 `WHERE 열 = 값`입니다. (`eq`는 equals)                                                                                                                      |
-| `.order("id")` / `.order("id", desc=True)` | SQL의 `ORDER BY id ASC` / `DESC`입니다.                                                                                                                           |
-| `.limit(n)`                                | SQL의 `LIMIT n`입니다.                                                                                                                                            |
-| `.insert(딕셔너리)`                        | SQL의 `INSERT`입니다. 키가 열 이름입니다. 딕셔너리의 **리스트**를 넘기면 여러 행을 한 번에 넣습니다.                                                              |
-| `.delete().eq(...)`                        | SQL의 `DELETE ... WHERE`입니다. **`.eq(...)`를 빼먹으면 표 전체가 대상**이 되는 실수입니다.                                                                       |
-| `.execute()`                               | 이것을 해야 요청이 실제로 나갑니다.                                                                                                                               |
-| `response.data`                            | 돌려받은 **행들의 리스트**이고, 행 하나는 딕셔너리입니다. `insert`, `delete`는 저장·삭제된 행을 돌려줍니다.                                                       |
-| 메시지 모양                                | `.select("role, content")`로 가져온 행은 `{"role": ..., "content": ...}`라서 Claude에게 **그대로** 보낼 수 있습니다.                                              |
-| 괄호 체인                                  | `( ... )`로 감싸고 줄마다 `.`로 시작하면 긴 체인을 읽기 쉽게 줄 바꿔 쓸 수 있습니다. 동작은 한 줄로 쓴 것과 같습니다.                                             |
-| `리스트.reverse()`                         | 리스트의 순서를 그 자리에서 뒤집습니다. 최근 n개를 가져온 뒤 오래된 순서로 되돌릴 때 씁니다.                                                                      |
-| `"키" in 딕셔너리`                         | 딕셔너리에 그 키가 있는지 확인합니다.                                                                                                                             |
-| `sys.exit()`                               | 프로그램을 그 자리에서 끝냅니다. (`import sys`)                                                                                                                   |
-| `APIError`                                 | `from postgrest.exceptions import APIError`로 가져오는 **DB 오류**입니다. Claude 오류인 `anthropic.APIError`와 따로 잡습니다.                                     |
-| RLS 정책                                   | `create policy "이름" on 표 for select/insert/update/delete to 역할 using (조건) with check (조건)`. 동작마다 따로 만듭니다.                                      |
-| `anon` 역할                                | 로그인하지 않은 요청입니다. 로그인한 요청은 `authenticated`입니다.                                                                                                |
-| `using` / `with check`                     | `using`은 대상이 될 수 있는 행의 조건(조회·삭제), `with check`는 넣을 수 있는 새 행의 조건(추가)입니다. `true`는 항상 참, 즉 전부 허용입니다.                     |
-| 임시 정책의 위험                           | `to anon using (true)`는 로그인하지 않은 모든 방문자에게 행을 읽게 합니다. 주소와 publishable 키를 아는 사람은 누구나 읽고 쓸 수 있게 되므로 **임시로만** 씁니다. |
-| Publishable 키 / Secret 키                 | publishable은 RLS의 적용을 받고, secret은 RLS를 건너뛰며 백엔드 전용입니다. 이번에는 publishable 키를 계속 씁니다.                                                |
+| 개념                                | 설명                                                                                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Supabase Auth                       | 가입한 사용자를 관리하는 기능입니다. 사용자는 `auth.users` 표에 저장됩니다.                             |
+| `auth.sign_up({...})`               | 회원가입입니다. 이메일과 비밀번호를 딕셔너리로 넘깁니다.                                                |
+| `auth.sign_in_with_password({...})` | 이메일·비밀번호 로그인입니다.                                                                           |
+| `auth.sign_out()`                   | 로그아웃입니다. 로그아웃하면 클라이언트는 다시 publishable 키로 요청합니다.                             |
+| `response.user.id`                  | 사용자의 **id**(uuid)입니다. 저장할 때 `user_id`로 씁니다.                                              |
+| `response.session`                  | 로그인 상태 정보입니다. 이메일 확인이 켜져 있으면 가입 직후에는 없을 수 있습니다.                       |
+| 로그인 정보 자동 첨부               | 로그인하면 그 클라이언트의 이후 요청에 로그인 정보가 **자동으로** 붙습니다.                             |
+| 사용자마다 클라이언트               | 한 클라이언트를 여러 사람이 함께 쓰면 로그인 상태가 섞입니다. 사람마다 따로 만듭니다.                   |
+| `uuid`                              | `3f2a...`처럼 생긴 긴 id 형식입니다.                                                                    |
+| `references auth.users`             | 이 열의 값은 **실제 가입한 사용자의 id**여야 합니다.                                                    |
+| `not null`                          | 비워 둘 수 없는 열입니다.                                                                               |
+| `create index`                      | 열로 찾는 속도를 높입니다. 정책이 비교하는 열에 만듭니다.                                               |
+| `auth.uid()`                        | 지금 요청한 로그인 사용자의 id입니다. 로그인하지 않은 요청에서는 `null`이라 비교가 참이 되지 않습니다.  |
+| `(select auth.uid())`               | 행마다 함수를 부르지 않고 한 번만 계산하게 하는 권장 모양입니다.                                        |
+| `to authenticated`                  | 로그인한 요청에만 적용하는 정책입니다. `to`를 빼면 `anon`까지 포함됩니다.                               |
+| `using` / `with check`              | `using`은 대상이 될 행의 조건(조회·삭제), `with check`는 넣을 새 행의 조건(추가)입니다.                 |
+| `AuthError`                         | 로그인·가입 오류의 **공통 부모**입니다. `AuthApiError`와 `AuthInvalidCredentialsError`를 모두 잡습니다. |
+| `st.form("이름")`                   | 입력칸 여러 개를 묶어서 버튼을 눌렀을 때 한꺼번에 보냅니다.                                             |
+| `form_submit_button("글자")`        | 폼 안의 버튼입니다. 눌렀으면 `True`입니다.                                                              |
+| `type="password"`                   | 입력한 글자를 가립니다.                                                                                 |
+| `st.stop()`                         | 그 줄에서 화면 그리기를 멈춥니다. 로그인 전에는 챗봇 화면이 나타나지 않습니다.                          |
+| `try / except / else`               | `else`는 오류가 나지 않았을 때만 실행됩니다.                                                            |
+| `st.session_state.pop("키", None)`  | 키를 지웁니다. 키가 없어도 오류가 나지 않습니다.                                                        |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 29
+git switch -c 30
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 28
+On branch 29
 nothing to commit, working tree clean
-Switched to a new branch '29'
+Switched to a new branch '30'
   01
   ...
-  28
-* 29
+  29
+* 30
   main
 ```
 
-### 실습 2. `supabase` 설치와 첫 연결
+### 질문과 답변
 
-```bash
-pip install supabase
-pip list | grep -iE "^(supabase|postgrest) "
-```
+**Q. 잠시 과정이 무엇이 남았지?**
 
-`requirements.txt`에 추가합니다. **터미널의 `echo`로 추가하지 마세요.** 마지막 줄 끝에 줄바꿈이 없으면 `langchain-anthropicsupabase`처럼 붙어 버립니다. VSCode에서 새 줄로 추가합니다.
+A. 현재 브랜치 30 안에서는 이메일 확인 설정, Python 회원가입·로그인, `user_id` 열, 사용자별 정책, 두 사용자 확인, 함수 정리, 웹 앱 연결, 배포 확인, README가 남아 있었습니다. 전체로는 브랜치 01~29를 마쳤고, 이후는 다음과 같습니다.
 
-```bash
-code requirements.txt
-```
+| 구간  | 내용                                                                                              |
+| ----- | ------------------------------------------------------------------------------------------------- |
+| 31~34 | Structured Output, Generative UI, Tool Calling, 여러 도구·오류 처리                               |
+| 35~39 | RAG 개념과 문서 처리, Embedding+pgvector, 유사도 검색·답변, 출처·검색 실패 처리, Multimodal(선택) |
+| 40~43 | Workflow+LangGraph, 분기·반복, AI Agent, Sub-Agent                                                |
+| 44~46 | LangSmith, Evaluation·Guardrails, MCP(시연)                                                       |
+| 47~49 | 기획, 구현 I·II                                                                                   |
+| 50~51 | 점검·시연 준비, 배포·시연                                                                         |
 
-결과는 이렇게 4줄이어야 합니다.
+미리 정할 것은 수강생 API 키 배포 방식(브랜치 51 전), Embedding 제공자(브랜치 36 전)입니다.
 
-```text
-streamlit
-anthropic
-langchain-anthropic
-supabase
-```
+### 실습 2. 로그인 방식 정하기와 이메일 확인 끄기
 
-프로젝트 최상위 폴더에 `db_connect.py`를 만듭니다.
+| 선택        | 결정                                                                                                                                                                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 로그인 방식 | **이메일 + 비밀번호**. 추가 설정이 거의 없고 Python 코드로 바로 실습할 수 있습니다. (이메일 링크는 메일 수신과 리다이렉트 설정이, 소셜 로그인은 외부 서비스 앱 등록이 필요합니다.)                                                                     |
+| 이메일 확인 | **실습 동안만 끄기**. [Supabase 문서](https://supabase.com/docs/guides/auth/passwords)에 따르면 호스팅된 프로젝트는 이메일 확인이 기본으로 켜져 있습니다. 켜져 있으면 가입 후 메일의 링크를 눌러야 하는데, 실습용 가짜 주소는 메일을 받을 수 없습니다. |
+
+1. Supabase 대시보드에서 프로젝트를 엽니다.
+2. **Authentication**에서 로그인 방식 설정(**Sign In / Providers** 또는 **Providers**)의 **Email**을 엽니다.
+3. **Confirm email** 스위치를 끄고 **Save**를 누릅니다.
+
+메뉴 이름은 대시보드 개편에 따라 조금 다를 수 있습니다.
+
+> **주의:** 이 설정은 실습용입니다. 실제 서비스를 열기 전에 다시 켤지 브랜치 51에서 정합니다.
+
+### 실습 3. Python으로 회원가입과 로그인
+
+프로젝트 최상위 폴더에 `auth_test.py`를 만듭니다.
 
 ```python
-# Supabase 첫 연결: messages 표 조회 (터미널 실습)
+# 회원가입, 로그아웃, 로그인 (터미널 실습)
 
 import tomllib
 from supabase import create_client
+from supabase_auth.errors import AuthApiError
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
 supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
 
-response = supabase.table("messages").select("*").execute()
+email = "student1@example.com"
+password = "test1234"
 
-print("가져온 행의 수:", len(response.data))
-print("가져온 데이터:", response.data)
+try:
+    response = supabase.auth.sign_up({"email": email, "password": password})
+    print("가입 성공:", response.user.email)
+    print("사용자 id:", response.user.id)
+    print("로그인 상태 정보가 있나요?", response.session is not None)
+except AuthApiError as e:
+    print("가입 실패:", e)
+
+supabase.auth.sign_out()
+print("로그아웃했어요.")
+
+try:
+    response = supabase.auth.sign_in_with_password({"email": email, "password": password})
+    print("로그인 성공:", response.user.email)
+    print("같은 사용자 id인가요?", response.user.id)
+except AuthApiError as e:
+    print("로그인 실패:", e)
 ```
 
 ```bash
-python db_connect.py
+python auth_test.py
 ```
 
-예상 결과 (RLS가 켜져 있고 정책이 없는 상태):
+예상 결과(`id`는 다릅니다):
 
 ```text
-가져온 행의 수: 0
-가져온 데이터: []
+가입 성공: student1@example.com
+사용자 id: 3f2a...(긴 문자열)
+로그인 상태 정보가 있나요? True
+로그아웃했어요.
+로그인 성공: student1@example.com
+같은 사용자 id인가요? 3f2a...(위와 같은 문자열)
 ```
 
-- **연결은 성공했습니다.** 오류 없이 빈 리스트가 돌아온 것이 그 증거입니다.
-- Table Editor에서는 분명히 5행이 보였는데 0행인 이유는 RLS입니다. [Supabase 문서](https://supabase.com/docs/guides/database/postgres/row-level-security)에 따르면 RLS가 켜져 있고 정책이 없으면 publishable 키에는 데이터가 돌아오지 않습니다. 대시보드는 관리자라서 보였고, 키로 접근하는 프로그램에는 아직 권한을 주지 않았기 때문입니다. 이 상태가 **안전한 기본값**입니다.
-- 확인에 쓴 `supabase` 패키지 버전은 2.34.1이고, 선생님 컴퓨터(Python 3.12)에서의 설치 결과는 버전이 다를 수 있습니다.
+- **한 번만** 실행합니다. 같은 이메일로 다시 실행하면 가입 단계에서 실패할 수 있습니다.
+- `로그인 상태 정보가 있나요?`가 `False`면 이메일 확인이 아직 켜져 있다는 뜻일 수 있습니다.
+- `user`, `session` 속성 이름은 설치된 패키지(2.34.1)에서 확인했습니다. 서버에 실제로 가입하는 결과는 위 예상으로 적었습니다.
+- 대시보드 **Authentication → Users**에서 가입한 사용자를 볼 수 있습니다.
+- 이 예제의 `except AuthApiError`는 **서버가 거절한 경우**만 잡습니다. 이메일이나 비밀번호가 비어 있을 때 나는 오류는 못 잡는다는 점은 아래 **자주 발생하는 오류**와 실습 8~9에서 다룹니다.
 
-### 실습 3. 접근 방식 정하기: 임시 정책 + publishable 키
+### 실습 4. `user_id` 열 추가
 
-Python이 읽고 쓰게 하는 방법은 두 가지였습니다.
+사용자별 정책은 "이 행의 주인이 요청한 사람과 같은가"를 비교합니다. 그러려면 행마다 주인의 id를 적어 둘 열이 필요합니다.
 
-|      | A. 임시 정책 + publishable 키                                                                     | B. secret 키를 서버에서 사용                                                               |
-| ---- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| 방법 | `anon`에게 조회·추가·삭제를 허용하는 정책을 만듭니다.                                             | secret 키는 RLS를 건너뛰어 정책 없이 바로 동작합니다.                                      |
-| 장점 | 정책을 직접 만들어 보는 연습이 되고, 브랜치 30의 로그인(사용자별 정책)으로 자연스럽게 이어집니다. | 정책 작성이 필요 없습니다.                                                                 |
-| 단점 | 주소와 publishable 키를 아는 누구나 읽고 쓸 수 있어 **임시로만** 써야 합니다.                     | 권한이 가장 높은 키라 유출 시 위험이 크고, 브랜치 30에서 publishable 키로 되돌려야 합니다. |
-
-**결정: A를 선택했습니다.** [API 키 문서](https://supabase.com/docs/guides/api/api-keys)는 secret 키를 백엔드 전용으로 두고 브라우저, 배포하는 앱, 소스 관리(Git)에 넣지 말라고 경고합니다. 정책 문법은 [RLS 문서](https://supabase.com/docs/guides/database/postgres/row-level-security)를 따랐습니다. 동작(조회, 추가, 삭제)마다 정책을 따로 만들어야 하고, 고치기(`update`)는 쓰지 않아서 허용하지 않습니다.
-
-Supabase 대시보드의 SQL Editor에서 실행합니다.
+기존 행은 주인이 없어서 `not null` 열을 추가할 수 없고, 사용자별 정책 아래에서는 아무에게도 보이지 않습니다. 모두 실습용 데이터라 지웁니다. 아래 `DELETE`는 **표 전체**를 지우는 의도적인 경우이고, 지우기 전에 `SELECT`로 먼저 확인합니다. SQL Editor에서 **하나씩** 실행합니다.
 
 ```sql
-create policy "temp_anon_select"
-on messages for select
-to anon
-using ( true );
-
-create policy "temp_anon_insert"
-on messages for insert
-to anon
-with check ( true );
-
-create policy "temp_anon_delete"
-on messages for delete
-to anon
-using ( true );
+SELECT id, room, role, content FROM messages ORDER BY id ASC;
 ```
-
-정책이 생겼는지 확인합니다.
 
 ```sql
-SELECT policyname, cmd, roles FROM pg_policies WHERE tablename = 'messages';
+DELETE FROM messages;
 ```
 
-예상 결과: 3행.
+```sql
+ALTER TABLE messages
+ADD COLUMN user_id uuid NOT NULL REFERENCES auth.users;
 
-| policyname       | cmd    | roles  |
-| ---------------- | ------ | ------ |
-| temp_anon_select | SELECT | {anon} |
-| temp_anon_insert | INSERT | {anon} |
-| temp_anon_delete | DELETE | {anon} |
-
-```bash
-python db_connect.py
+CREATE INDEX messages_user_id_idx ON messages (user_id);
 ```
 
-예상 결과: `가져온 행의 수: 5`. 2단계에서 `0`이던 행 수가 바뀝니다. 행은 `id`, `created_at`, `room`, `role`, `content`를 키로 가진 딕셔너리로 오고 순서는 보장되지 않습니다.
+확인합니다. **`table_schema = 'public'`을 꼭 넣습니다.**
 
-> **주의: 이 정책은 임시입니다.** 이 정책이 있는 동안 프로젝트 주소와 publishable 키를 아는 사람은 누구나 `messages`를 읽고 쓸 수 있습니다. 키를 어디에도 공개하지 않고, 표에 개인정보나 민감한 내용을 넣지 않습니다. **브랜치 30에서 이 정책을 지우고 사용자별 정책으로 바꿉니다.**
+```sql
+SELECT column_name, data_type, is_nullable
+FROM information_schema.columns
+WHERE table_schema = 'public' AND table_name = 'messages'
+ORDER BY ordinal_position;
+```
 
-되돌리는 SQL(지금은 실행하지 않습니다):
+예상 결과: 6행.
+
+| column_name | data_type                | is_nullable |
+| ----------- | ------------------------ | ----------- |
+| id          | bigint                   | NO          |
+| created_at  | timestamp with time zone | NO          |
+| room        | text                     | YES         |
+| role        | text                     | YES         |
+| content     | text                     | YES         |
+| user_id     | uuid                     | NO          |
+
+스키마를 지정하지 않으면 Supabase 내부의 `realtime.messages`(`payload`, `event`, `private` 등)까지 섞여 17행이 나옵니다. 이름이 같은 표가 여러 스키마에 있을 수 있기 때문입니다.
+
+> 이 단계부터 브랜치 29의 `db_chat.py`와 옛 `db_save_message`는 `user_id`가 없어서 저장에 실패합니다. 실습 7~8에서 고칩니다.
+
+### 실습 5. 임시 정책을 지우고 사용자별 정책 만들기
+
+[RLS 문서](https://supabase.com/docs/guides/database/postgres/row-level-security)에 따르면 `to`를 빼면 `public`, 즉 `anon`까지 포함되므로 항상 역할을 적습니다. 또 `auth.uid()`는 `(select auth.uid())`로 감싸 쓰면 행마다 부르지 않고 한 번만 계산합니다.
 
 ```sql
 drop policy "temp_anon_select" on messages;
@@ -175,277 +206,201 @@ drop policy "temp_anon_insert" on messages;
 drop policy "temp_anon_delete" on messages;
 ```
 
-| 증상                        | 원인과 해결                                                                                             |
-| --------------------------- | ------------------------------------------------------------------------------------------------------- |
-| 여전히 `0`행                | 정책 3개가 만들어졌는지 확인 쿼리로 보고, `to anon`이 빠지지 않았는지 확인합니다.                       |
-| `42501` 오류                | 문서에 따르면 권한(grant)은 정책보다 먼저 검사되어, 권한이 없으면 정책과 상관없이 `42501`로 실패합니다. |
-| `policy ... already exists` | 같은 이름의 정책이 이미 있습니다. 그대로 두고 진행합니다.                                               |
+```sql
+create policy "own_select"
+on messages for select
+to authenticated
+using ( (select auth.uid()) = user_id );
 
-### 실습 4. `insert`: Python에서 저장
+create policy "own_insert"
+on messages for insert
+to authenticated
+with check ( (select auth.uid()) = user_id );
 
-| SQL                                                                         | Python (`supabase`)                                                                       |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `INSERT INTO messages (room, role, content) VALUES ('방1', 'user', '안녕')` | `.table("messages").insert({"room": "방1", "role": "user", "content": "안녕"}).execute()` |
-
-- `insert`에 넘기는 것은 딕셔너리이고 **키가 열 이름**입니다. `id`와 `created_at`은 적지 않습니다.
-- 저장하면 돌아오는 `response.data`에 저장된 행(자동으로 채워진 `id`, `created_at` 포함)이 들어 있습니다. 이 패키지의 `insert`가 기본으로 저장된 행을 돌려주도록 되어 있는 것은 코드에서 확인했습니다.
-- 연습 행은 `room`을 `py-test`로 해서 기존 데이터와 섞이지 않게 했습니다. **한 번만** 실행합니다. 다시 실행하면 같은 행이 또 저장됩니다.
-
-프로젝트 최상위 폴더에 `db_insert.py`를 만듭니다.
-
-```python
-# Supabase에 메시지 저장하기 (터미널 실습)
-
-import tomllib
-from supabase import create_client
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
-
-new_row = {"room": "py-test", "role": "user", "content": "파이썬에서 저장한 첫 메시지"}
-response = supabase.table("messages").insert(new_row).execute()
-
-saved = response.data[0]
-print("저장한 행:", saved)
-print("자동으로 붙은 id:", saved["id"])
-print("created_at도 자동으로 붙었나요?", "created_at" in saved)
-
-rows = [
-    {"room": "py-test", "role": "assistant", "content": "두 번째 메시지"},
-    {"room": "py-test", "role": "user", "content": "세 번째 메시지"},
-]
-response2 = supabase.table("messages").insert(rows).execute()
-
-print("한꺼번에 저장한 행의 수:", len(response2.data))
+create policy "own_delete"
+on messages for delete
+to authenticated
+using ( (select auth.uid()) = user_id );
 ```
 
-```bash
-python db_insert.py
-```
-
-예상 결과(`id`와 시각은 다를 수 있습니다):
-
-```text
-저장한 행: {'id': 7, 'created_at': '2026-...', 'room': 'py-test', 'role': 'user', 'content': '파이썬에서 저장한 첫 메시지'}
-자동으로 붙은 id: 7
-created_at도 자동으로 붙었나요? True
-한꺼번에 저장한 행의 수: 2
-```
-
-`id`가 6이 아니라 7 이상인 것은 28단계에서 `id` 6을 만들었다가 지웠기 때문입니다. SQL Editor에서 확인합니다.
+고치기(`update`)는 쓰지 않으므로 정책을 만들지 않습니다.
 
 ```sql
-SELECT id, room, role, content FROM messages WHERE room = 'py-test' ORDER BY id ASC;
+SELECT policyname, cmd, roles FROM pg_policies WHERE tablename = 'messages';
 ```
 
-예상 결과: 3행. 전체 행은 8개가 됩니다.
+예상 결과: 3행.
 
-| 증상                                         | 원인과 해결                                                                  |
-| -------------------------------------------- | ---------------------------------------------------------------------------- |
-| `new row violates row-level security policy` | `temp_anon_insert` 정책이 없거나 `to anon`이 빠졌습니다.                     |
-| 열이 없다는 취지의 오류                      | 딕셔너리 키(`room`, `role`, `content`)의 철자를 확인합니다.                  |
-| `IndexError: list index out of range`        | `response.data`가 비어 있습니다. 조회 정책(`temp_anon_select`)을 확인합니다. |
+| policyname | cmd    | roles           |
+| ---------- | ------ | --------------- |
+| own_select | SELECT | {authenticated} |
+| own_insert | INSERT | {authenticated} |
+| own_delete | DELETE | {authenticated} |
 
-### 실습 5. `select`: 방 기록 불러오기
+이제 **로그인하지 않은 요청은 이 표에서 아무것도 보지 못합니다.** 브랜치 29의 임시 정책 위험이 해소되었습니다.
 
-| SQL                    | Python (`supabase`)        |
-| ---------------------- | -------------------------- |
-| `SELECT role, content` | `.select("role, content")` |
-| `WHERE room = '방1'`   | `.eq("room", "방1")`       |
-| `ORDER BY id ASC`      | `.order("id")`             |
-| `ORDER BY id DESC`     | `.order("id", desc=True)`  |
-| `LIMIT 2`              | `.limit(2)`                |
+### 실습 6. 두 사용자로 분리 확인
 
-- 위 체인이 만드는 요청이 위 표의 의미와 같은지 코드에서 확인했습니다. (예: `.eq("room", "py-test").order("id")` → `room=eq.py-test`, `order=id.asc`)
-- `.order("id", desc=True).limit(2)`는 **최근 것이 먼저** 옵니다. Claude에게 보낼 때는 오래된 것이 먼저여야 하므로 `.reverse()`로 뒤집습니다.
+패키지 코드에서 확인한 내용: 로그인하면 클라이언트가 그 사용자의 로그인 정보를 **이후 모든 요청에 자동으로 붙이고**, 로그아웃하면 다시 publishable 키로 돌아갑니다. 그래서 **사용자마다 클라이언트를 따로** 만듭니다.
 
-프로젝트 최상위 폴더에 `db_select.py`를 만듭니다.
+프로젝트 최상위 폴더에 `rls_test.py`를 만듭니다. 사용자 2가 없으면 스스로 가입하므로 여러 번 실행해도 됩니다.
 
 ```python
-# Supabase에서 대화 기록 불러오기 (터미널 실습)
+# 사용자별 정책(RLS) 확인: 로그인 안 한 사람, 사용자 1, 사용자 2 (터미널 실습)
 
 import tomllib
+from postgrest.exceptions import APIError
 from supabase import create_client
+from supabase_auth.errors import AuthApiError
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
-supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
+url = secrets["SUPABASE_URL"]
+key = secrets["SUPABASE_PUBLISHABLE_KEY"]
 
-print("[1] py-test 방의 기록 (오래된 순서)")
-response = (
-    supabase.table("messages")
-    .select("role, content")
-    .eq("room", "py-test")
-    .order("id")
-    .execute()
-)
-for row in response.data:
-    print(row["role"], ":", row["content"])
 
-print("\n[2] py-test 방의 최근 2개")
-response = (
-    supabase.table("messages")
-    .select("role, content")
-    .eq("room", "py-test")
-    .order("id", desc=True)
-    .limit(2)
-    .execute()
-)
-recent = response.data
+def login_or_signup(email, password):
+    client = create_client(url, key)
+    try:
+        response = client.auth.sign_in_with_password({"email": email, "password": password})
+    except AuthApiError:
+        response = client.auth.sign_up({"email": email, "password": password})
+    return client, response.user.id
 
-print("가져온 순서 (최근이 먼저):")
-for row in recent:
-    print("  ", row["content"])
 
-recent.reverse()
+anon = create_client(url, key)
+client1, id1 = login_or_signup("student1@example.com", "test1234")
+client2, id2 = login_or_signup("student2@example.com", "test1234")
 
-print("뒤집은 순서 (오래된 것이 먼저):")
-for row in recent:
-    print("  ", row["content"])
+print("사용자 1 id:", id1)
+print("사용자 2 id:", id2)
+print("두 id가 다른가요?", id1 != id2)
 
-print("\n[3] 방1의 기록 (SQL로 만든 데이터)")
-response = (
-    supabase.table("messages")
-    .select("role, content")
-    .eq("room", "방1")
-    .order("id")
-    .execute()
-)
-messages = response.data
+print("\n[1] 로그인하지 않은 사람이 messages 조회")
+response = anon.table("messages").select("*").execute()
+print("보이는 행의 수:", len(response.data))
 
-print("방1 메시지 수:", len(messages))
-for row in messages:
-    print(row["role"], ":", row["content"])
+print("\n[2] 사용자 1이 자기 id로 저장")
+row = {"room": "rls-test", "role": "user", "content": "사용자 1의 비밀 메시지", "user_id": id1}
+response = client1.table("messages").insert(row).execute()
+print("저장한 행의 수:", len(response.data))
 
-print("\n첫 메시지의 모양:", messages[0])
-```
+print("\n[3] 사용자 2가 messages 조회")
+response = client2.table("messages").select("*").execute()
+print("보이는 행의 수:", len(response.data))
 
-```bash
-python db_select.py
-```
+print("\n[4] 사용자 2가 사용자 1의 id로 저장 시도")
+fake = {"room": "rls-test", "role": "user", "content": "남의 이름으로 저장", "user_id": id1}
+try:
+    client2.table("messages").insert(fake).execute()
+    print("저장됐어요. (정책이 잘못되었어요)")
+except APIError as e:
+    print("막혔어요:", e.message)
 
-예상 결과:
-
-```text
-[1] py-test 방의 기록 (오래된 순서)
-user : 파이썬에서 저장한 첫 메시지
-assistant : 두 번째 메시지
-user : 세 번째 메시지
-
-[2] py-test 방의 최근 2개
-가져온 순서 (최근이 먼저):
-   세 번째 메시지
-   두 번째 메시지
-뒤집은 순서 (오래된 것이 먼저):
-   두 번째 메시지
-   세 번째 메시지
-
-[3] 방1의 기록 (SQL로 만든 데이터)
-방1 메시지 수: 4
-user : 안녕, 내 이름은 지민이야.
-assistant : 안녕하세요, 지민 님!
-user : 내 이름이 뭐지?
-assistant : 지민 님이라고 하셨어요.
-
-첫 메시지의 모양: {'role': 'user', 'content': '안녕, 내 이름은 지민이야.'}
-```
-
-- `[3]`의 방1은 28단계에서 SQL Editor로 만든 데이터입니다. 같은 DB를 SQL로도 Python으로도 다룹니다.
-- 마지막 줄이 브랜치 25의 메시지 딕셔너리와 똑같은 모양이라서 불러온 리스트를 `ask_chain(llm, messages, ...)`에 그대로 넘길 수 있습니다.
-
-### 실습 6. `delete`와 `db_` 함수
-
-| SQL                                           | Python (`supabase`)                                           |
-| --------------------------------------------- | ------------------------------------------------------------- |
-| `DELETE FROM messages WHERE room = 'py-test'` | `.table("messages").delete().eq("room", "py-test").execute()` |
-
-**`.eq(...)`를 빼먹지 마세요.** 지운 행이 `response.data`로 돌아오므로 `len(response.data)`가 지운 행의 수입니다.
-
-프로젝트 최상위 폴더에 `db_delete.py`를 만듭니다. **한 번만** 실행합니다.
-
-```python
-# Supabase에서 한 방의 메시지 지우기 (터미널 실습)
-
-import tomllib
-from supabase import create_client
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
-
-response = supabase.table("messages").delete().eq("room", "py-test").execute()
+print("\n[5] 사용자 2가 rls-test 방 삭제 시도")
+response = client2.table("messages").delete().eq("room", "rls-test").execute()
 print("지운 행의 수:", len(response.data))
 
-response = supabase.table("messages").select("*").eq("room", "py-test").execute()
-print("지운 뒤 py-test 방의 행의 수:", len(response.data))
+print("\n[6] 사용자 1이 자기 메시지 조회 후 삭제")
+response = client1.table("messages").select("content").execute()
+print("보이는 행의 수:", len(response.data))
+response = client1.table("messages").delete().eq("room", "rls-test").execute()
+print("지운 행의 수:", len(response.data))
 ```
 
 ```bash
-python db_delete.py
+python rls_test.py
 ```
 
-예상 결과:
+예상 결과(`id`는 다릅니다):
 
 ```text
-지운 행의 수: 3
-지운 뒤 py-test 방의 행의 수: 0
+사용자 1 id: 3f2a...
+사용자 2 id: 9c71...
+두 id가 다른가요? True
+
+[1] 로그인하지 않은 사람이 messages 조회
+보이는 행의 수: 0
+
+[2] 사용자 1이 자기 id로 저장
+저장한 행의 수: 1
+
+[3] 사용자 2가 messages 조회
+보이는 행의 수: 0
+
+[4] 사용자 2가 사용자 1의 id로 저장 시도
+막혔어요: new row violates row-level security policy for table "messages"
+
+[5] 사용자 2가 rls-test 방 삭제 시도
+지운 행의 수: 0
+
+[6] 사용자 1이 자기 메시지 조회 후 삭제
+보이는 행의 수: 1
+지운 행의 수: 1
 ```
 
-```sql
-SELECT COUNT(*) FROM messages;
-```
+핵심은 [3], [4], [5]입니다. 사용자 2에게는 사용자 1의 행이 보이지 않고, 남의 이름으로 저장하지 못하고, 남의 행을 지우지도 못합니다. [5]에서 오류가 아니라 `0`이 나오는 것은 "조건에 맞는 행이 **보이지 않는** 것"이라서 정상입니다. [4]의 오류 문구는 서버 버전에 따라 조금 다를 수 있습니다.
 
-예상 결과: `5` (방1: 4행, 방2: 1행)
+### 실습 7. `chatbot.py`와 함수 테스트
 
-저장·조회·삭제를 `chatbot.py` **맨 끝**에 함수로 묶습니다. 기존 코드는 건드리지 않습니다. 이름은 파일에 저장하는 기존 `save_messages`, `load_messages`와 헷갈리지 않게 `db_`를 앞에 붙였습니다. 함수는 `supabase` 클라이언트를 **인자로 받아서**(`llm`, `client`를 받던 `ask_...` 함수들과 같은 방식) `chatbot.py`에 `import`를 더하지 않아도 됩니다.
+`user_id`가 `not null`이라서 저장할 때 반드시 같이 넘겨야 합니다. 조회·삭제 함수는 **고치지 않습니다.** 정책이 내 행만 보이게 해 주기 때문입니다.
+
+**① 기존 `db_save_message`를 아래로 통째로 바꿉니다.**
 
 ```python
-def db_save_message(supabase, room, role, content):
-    row = {"room": room, "role": role, "content": content}
+def db_save_message(supabase, user_id, room, role, content):
+    row = {"user_id": user_id, "room": room, "role": role, "content": content}
     response = supabase.table("messages").insert(row).execute()
     return response.data[0]["id"]
-
-
-def db_load_messages(supabase, room):
-    response = (
-        supabase.table("messages")
-        .select("role, content")
-        .eq("room", room)
-        .order("id")
-        .execute()
-    )
-    return response.data
-
-
-def db_delete_room(supabase, room):
-    response = supabase.table("messages").delete().eq("room", room).execute()
-    return len(response.data)
 ```
 
-- `db_save_message`는 저장하고 새 행의 `id`를, `db_load_messages`는 방의 기록을 **오래된 순서**로(브랜치 25의 메시지 모양 그대로), `db_delete_room`은 **지운 행의 수**를 돌려줍니다.
-
-프로젝트 최상위 폴더에 `db_functions_test.py`를 만듭니다. 테스트용 방(`func-test`)에 저장한 뒤 스스로 지워서 흔적을 남기지 않습니다.
+**② 파일 맨 끝에 추가합니다.**
 
 ```python
-# db_ 함수 세 개 테스트 (터미널 실습)
+def auth_sign_up(supabase, email, password):
+    response = supabase.auth.sign_up({"email": email, "password": password})
+    return response.user.id
+
+
+def auth_sign_in(supabase, email, password):
+    response = supabase.auth.sign_in_with_password({"email": email, "password": password})
+    return response.user.id
+
+
+def auth_sign_out(supabase):
+    supabase.auth.sign_out()
+```
+
+`auth_` 함수는 사용자 **id**를 돌려줍니다. 실패(`AuthError`)는 함수 안에서 잡지 않고 부르는 쪽에서 잡습니다. 그래야 화면에 맞는 안내를 보여 줄 수 있습니다.
+
+`db_functions_test.py`를 전체 교체합니다.
+
+```python
+# db_ 함수와 auth_ 함수 테스트 (터미널 실습)
 
 import tomllib
 from supabase import create_client
-from chatbot import db_save_message, db_load_messages, db_delete_room
+from chatbot import (
+    auth_sign_in,
+    auth_sign_out,
+    db_delete_room,
+    db_load_messages,
+    db_save_message,
+)
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
 supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
+
+user_id = auth_sign_in(supabase, "student1@example.com", "test1234")
+print("로그인한 사용자 id:", user_id)
 
 room = "func-test"
 
-db_save_message(supabase, room, "user", "함수로 저장한 질문")
-db_save_message(supabase, room, "assistant", "함수로 저장한 답")
+db_save_message(supabase, user_id, room, "user", "함수로 저장한 질문")
+db_save_message(supabase, user_id, room, "assistant", "함수로 저장한 답")
 
 messages = db_load_messages(supabase, room)
 print("불러온 메시지 수:", len(messages))
@@ -455,6 +410,9 @@ deleted = db_delete_room(supabase, room)
 print("지운 메시지 수:", deleted)
 
 print("지운 뒤 메시지 수:", len(db_load_messages(supabase, room)))
+
+auth_sign_out(supabase)
+print("로그아웃 뒤 조회:", len(db_load_messages(supabase, room)))
 ```
 
 ```bash
@@ -464,30 +422,22 @@ python db_functions_test.py
 예상 결과:
 
 ```text
+로그인한 사용자 id: 3f2a...
 불러온 메시지 수: 2
 [{'role': 'user', 'content': '함수로 저장한 질문'}, {'role': 'assistant', 'content': '함수로 저장한 답'}]
 지운 메시지 수: 2
 지운 뒤 메시지 수: 0
+로그아웃 뒤 조회: 0
 ```
 
-| 증상                                                | 원인과 해결                                                     |
-| --------------------------------------------------- | --------------------------------------------------------------- |
-| `ImportError: cannot import name 'db_save_message'` | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다. |
-| 삭제 결과가 `0`인데 행이 남아 있음                  | 삭제 정책(`temp_anon_delete`)이 없거나 `to anon`이 빠졌습니다.  |
+마지막 줄은 로그아웃하면 다시 로그인하지 않은 요청이 되어 정책 때문에 아무것도 보이지 않는다는 확인입니다.
 
-### 실습 7. 껐다 켜도 기억하는 터미널 챗봇
+### 실습 8. 터미널 챗봇에 로그인 연결
 
-지금까지의 기억(브랜치 25의 `histories`)은 프로그램을 끄면 사라졌습니다. 이번에는 대화가 끝날 때마다 DB에 저장하고, 프로그램을 켤 때 DB에서 불러옵니다.
-
-1. 시작할 때: `db_load_messages`로 방의 기록을 불러옵니다.
-2. 질문할 때: 기록의 최근 5쌍만 `limit_messages`(브랜치 26)로 골라 Claude에게 보냅니다.
-3. 답이 **성공하면** 질문과 답을 `db_save_message`로 DB에 저장합니다. 실패하면 저장하지 않아서 DB에 질문만 남는 일이 없습니다.
-4. `/새대화`: `db_delete_room`으로 그 방의 기록을 DB에서 지웁니다.
-
-DB 오류는 `APIError`(`postgrest.exceptions`)로, Claude 오류는 `anthropic.APIError`로 따로 잡습니다. 이름은 같지만 어느 패키지의 것인지 앞에 붙은 이름으로 구별됩니다. 프로젝트 최상위 폴더에 `db_chat.py`를 만듭니다.
+`db_chat.py`를 전체 교체합니다. 이메일이나 비밀번호가 비어 있을 때 나는 오류도 잡도록 **`AuthError`**로 잡습니다.
 
 ```python
-# 껐다 켜도 기억하는 터미널 챗봇 (대화 기록을 Supabase에 저장)
+# 로그인하는 터미널 챗봇 (대화 기록을 Supabase에 저장, 사용자별로 분리)
 
 import sys
 import tomllib
@@ -495,9 +445,13 @@ import anthropic
 from postgrest.exceptions import APIError
 from langchain_anthropic import ChatAnthropic
 from supabase import create_client
+from supabase_auth.errors import AuthError
 from chatbot import (
     add_message,
     ask_chain,
+    auth_sign_in,
+    auth_sign_out,
+    auth_sign_up,
     build_system_prompt,
     db_delete_room,
     db_load_messages,
@@ -517,6 +471,22 @@ llm = ChatAnthropic(
 supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
 
 system_prompt = build_system_prompt(personas["간결한 도우미"])
+
+print("1. 로그인  2. 회원가입")
+choice = input("선택 (1 또는 2): ").strip()
+email = input("이메일: ").strip()
+password = input("비밀번호 (6자 이상): ").strip()
+
+try:
+    if choice == "2":
+        user_id = auth_sign_up(supabase, email, password)
+    else:
+        user_id = auth_sign_in(supabase, email, password)
+except AuthError as e:
+    print("로그인(가입)에 실패했어요:", e)
+    sys.exit()
+
+print("로그인했어요:", email)
 
 room = input("대화방 이름 (그냥 엔터를 치면 방1): ").strip()
 if room == "":
@@ -570,164 +540,375 @@ while True:
     print(f"(보낸 메시지 {len(to_send)}개, 입력 {in_tokens} Token, 출력 {out_tokens} Token)")
 
     try:
-        db_save_message(supabase, room, "user", question)
-        db_save_message(supabase, room, "assistant", answer)
+        db_save_message(supabase, user_id, room, "user", question)
+        db_save_message(supabase, user_id, room, "assistant", answer)
     except APIError as e:
         print("(경고) DB 저장에 실패했어요. 이 대화는 다음에 불러오지 못할 수 있어요:", e)
 
-print(f"\n대화를 마칩니다. 이 방의 메시지 개수: {len(messages)}")
+auth_sign_out(supabase)
+print(f"\n로그아웃하고 마칩니다. 이 방의 메시지 개수: {len(messages)}")
 ```
 
-프로그램을 **세 번 따로** 실행합니다.
+세 번 실행합니다.
 
-**첫 번째 실행: 말하고 끄기.** 방 이름 `db-chat` → `안녕, 내 이름은 지민이야.` → `종료`
+1. `student1@example.com`으로 로그인 → 방1 → `안녕, 내 이름은 지민이야.` → `종료`
+2. `student2@example.com`으로 로그인 → 방1 → `내 이름이 뭐라고 했지?` → `종료`. 같은 `방1`인데 **이전 대화가 0개**로 불러와지고, Claude는 이름을 모릅니다.
+3. 사용자 1로 다시 로그인 → 방1 → 이전 대화 2개가 보이고, `/새대화`는 **사용자 1의 2개만** 지웁니다.
 
-```text
-'db-chat' 방에서 이전 대화 0개를 불러왔어요.
-...
-[db-chat] 나: 안녕, 내 이름은 지민이야.
-Claude: (두 문장 이내의 인사)
-(보낸 메시지 1개, 입력 NNN Token, 출력 NN Token)
-
-[db-chat] 나: 종료
-
-대화를 마칩니다. 이 방의 메시지 개수: 2
-```
-
-**두 번째 실행: 프로그램을 새로 켜서 기억하는지 확인.** 방 이름 `db-chat` → `내 이름이 뭐라고 했지?` → `종료`
-
-```text
-'db-chat' 방에서 이전 대화 2개를 불러왔어요.
-  (이전) user : 안녕, 내 이름은 지민이야.
-  (이전) assistant : (이전 인사)
-...
-[db-chat] 나: 내 이름이 뭐라고 했지?
-Claude: (지민이라는 답)
-(보낸 메시지 3개, 입력 NNN Token, 출력 NN Token)
-```
-
-프로그램을 **완전히 껐다가 다시 켰는데도** 이름을 맞힙니다. 기록이 변수가 아니라 DB에 있기 때문입니다.
-
-**세 번째 실행: 새 대화.** 방 이름 `db-chat` → `/새대화` → `내 이름이 뭐라고 했지?` → `종료`
-
-```text
-'db-chat' 방에서 이전 대화 4개를 불러왔어요.
-...
-[db-chat] 나: /새대화
-'db-chat' 방의 기록 4개를 지웠어요. 새 대화를 시작합니다.
-
-[db-chat] 나: 내 이름이 뭐라고 했지?
-Claude: (이름을 모른다는 취지의 답)
-```
-
-세 번째 실행에서 마지막 질문과 답이 다시 저장되어 `db-chat` 방에 2행이 남아 있습니다. 한 번 더 실행해서 방 이름 `db-chat`, `/새대화`, `종료`를 입력하면 지워집니다. SQL Editor로 확인합니다.
+SQL Editor는 관리자라서 모든 사용자의 행이 보입니다. 사용자 2의 `방1` 행이 남아 있는지 확인할 수 있습니다.
 
 ```sql
-SELECT COUNT(*) FROM messages;
+SELECT user_id, room, role, content FROM messages ORDER BY id ASC;
 ```
 
-예상 결과: `5` (방1: 4행, 방2: 1행)
+### 실습 9. 웹 앱에 로그인과 DB 연결
 
-| 증상                                    | 원인과 해결                                                                                                                  |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `기록을 불러오지 못했어요: ...` 후 종료 | 조회 정책과 키를 확인합니다. `python check_supabase_secrets.py`로 키 형식도 확인합니다.                                      |
-| `(경고) DB 저장에 실패했어요`           | 추가 정책(`temp_anon_insert`)이 없거나 연결 문제입니다.                                                                      |
-| 두 번째 실행에서 이전 대화가 `0개`      | 방 이름을 다르게 입력했거나(철자, 공백) 저장이 안 되었습니다. `SELECT * FROM messages WHERE room = 'db-chat';`로 확인합니다. |
+웹 앱에서는 세 가지를 지킵니다.
 
-이번 브랜치에서 문법 오류가 없는지는 확인했지만, 서버와 Claude에 실제로 연결한 결과는 위 예상 결과로 적었습니다. 웹 화면(`streamlit_app.py`)에 연결하는 일은 브랜치 30(로그인·RLS)에서 사용자 구분과 함께 합니다.
+1. Supabase 클라이언트를 `st.session_state`에 넣어 **방문자마다 하나씩** 만듭니다. 모두가 함께 쓰면 한 사람의 로그인 상태가 다른 사람에게도 적용될 수 있습니다.
+2. 로그인하지 않았으면 로그인 화면만 보이고 `st.stop()`으로 멈춥니다.
+3. 로그아웃하면 화면의 대화(`messages`)를 `pop`으로 **삭제**합니다. 빈 리스트로 바꾸면 다음 로그인 때 DB에서 다시 불러오지 않습니다.
+
+대화방 이름은 상수 `ROOM = "web"`입니다. 터미널 챗봇의 방과 섞이지 않습니다. 답이 **성공한 뒤에만** 저장하고, 기록을 지우면 DB의 `web` 방도 지웁니다. 입력이 비었을 때는 서버에 묻기 전에 안내하고, 인증 오류는 `AuthError`로 잡습니다.
+
+`streamlit_app.py`의 최종 전체 코드입니다.
+
+```python
+from langchain_anthropic import ChatAnthropic
+import anthropic
+import streamlit as st
+from postgrest.exceptions import APIError
+from supabase import create_client
+from supabase_auth.errors import AuthError
+from chatbot import (
+    add_message,
+    ask_chain_stream,
+    ask_claude_stream,
+    auth_sign_in,
+    auth_sign_out,
+    auth_sign_up,
+    build_system_prompt,
+    calculate_cost,
+    db_delete_room,
+    db_load_messages,
+    db_save_message,
+    limit_messages,
+    personas,
+)
+
+st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
+
+ROOM = "web"
+
+client = anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=st.secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+
+st.title("AI Chat Studio Python")
+st.caption("Claude와 대화하는 챗봇입니다. 아래 입력창에 메시지를 입력해 대화를 시작해 보세요.")
+
+# 방문자마다 Supabase 클라이언트를 하나씩 만듭니다. (모두가 함께 쓰면 로그인 상태가 섞입니다.)
+if "supabase" not in st.session_state:
+    st.session_state["supabase"] = create_client(
+        st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_PUBLISHABLE_KEY"]
+    )
+supabase = st.session_state["supabase"]
+
+if "user_id" not in st.session_state:
+    st.session_state["user_id"] = None
+
+if "email" not in st.session_state:
+    st.session_state["email"] = ""
+
+# 로그인하지 않았으면 로그인 화면만 보여 주고 여기서 멈춥니다.
+if st.session_state["user_id"] is None:
+    st.subheader("로그인")
+
+    with st.form("login_form"):
+        login_email = st.text_input("이메일")
+        login_password = st.text_input("비밀번호 (6자 이상)", type="password")
+        col_login, col_signup = st.columns(2)
+        login_clicked = col_login.form_submit_button("로그인")
+        signup_clicked = col_signup.form_submit_button("회원가입")
+
+    if login_clicked or signup_clicked:
+        if login_email.strip() == "" or login_password == "":
+            st.error("이메일과 비밀번호를 모두 입력해 주세요.")
+        else:
+            try:
+                if signup_clicked:
+                    new_user_id = auth_sign_up(supabase, login_email.strip(), login_password)
+                else:
+                    new_user_id = auth_sign_in(supabase, login_email.strip(), login_password)
+            except AuthError as e:
+                st.error(f"로그인(가입)에 실패했어요: {e}")
+            else:
+                st.session_state["user_id"] = new_user_id
+                st.session_state["email"] = login_email.strip()
+                st.rerun()
+
+    st.stop()
+
+# 로그인한 뒤 처음 한 번, 내 대화 기록을 DB에서 불러옵니다.
+if "messages" not in st.session_state:
+    try:
+        st.session_state["messages"] = db_load_messages(supabase, ROOM)
+    except APIError as e:
+        st.session_state["messages"] = []
+        st.warning(f"기록을 불러오지 못했어요: {e}")
+
+if "total_cost" not in st.session_state:
+    st.session_state["total_cost"] = 0
+
+if "total_input" not in st.session_state:
+    st.session_state["total_input"] = 0
+
+if "total_output" not in st.session_state:
+    st.session_state["total_output"] = 0
+
+with st.sidebar:
+    st.caption(f"로그인: {st.session_state['email']}")
+
+    if st.button("로그아웃"):
+        auth_sign_out(supabase)
+        st.session_state["user_id"] = None
+        st.session_state["email"] = ""
+        st.session_state.pop("messages", None)
+        st.session_state["total_cost"] = 0
+        st.session_state["total_input"] = 0
+        st.session_state["total_output"] = 0
+        st.rerun()
+
+    st.header("챗봇 성격")
+    persona_name = st.selectbox("성격을 고르세요", list(personas))
+
+    engine = st.selectbox("엔진", ["Anthropic SDK", "LangChain"])
+
+    limit_on = st.checkbox("기록 제한 사용", value=True)
+    if limit_on:
+        max_pairs = st.slider("보낼 최근 대화 수 (질문·답 쌍)", 1, 10, 3)
+    else:
+        max_pairs = None
+
+    st.header("내 정보와 자료")
+    user_name = st.text_input("내 이름 (선택)")
+    reference = st.text_area("참고 자료 (선택)", height=150)
+    st.caption(f"자료 글자 수: {len(reference)}")
+
+    if len(reference) > 3000:
+        st.warning("자료가 길면 질문할 때마다 비용이 커져요. 꼭 필요한 내용만 남겨 주세요.")
+
+# 지난 대화를 먼저 그립니다.
+for message in st.session_state["messages"]:
+    with st.chat_message(message["role"]):
+        st.write(message["content"])
+
+prompt = st.chat_input("메시지를 입력하세요")
+
+# 새 질문은 지난 대화 아래에서 처리합니다.
+if prompt:
+    question = prompt.strip()
+
+    if question == "":
+        st.write("질문이 비어 있어요. 다시 입력해 주세요.")
+    else:
+        add_message(st.session_state["messages"], "user", question)
+
+        with st.chat_message("user"):
+            st.write(question)
+
+        system_prompt = build_system_prompt(
+            personas[persona_name], user_name.strip(), reference.strip()
+        )
+        usage = {}
+        answer = ""
+        error_message = ""
+
+        try:
+            with st.chat_message("assistant"):
+
+                to_send = limit_messages(st.session_state.messages, max_pairs)
+
+                if engine == "LangChain":
+                    stream = ask_chain_stream(llm, to_send, system_prompt, usage=usage)
+                else:
+                    stream = ask_claude_stream(client, to_send, system_prompt, usage=usage)
+
+                answer = st.write_stream(stream)
+
+        except anthropic.AuthenticationError:
+            error_message = "키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요."
+        except anthropic.NotFoundError:
+            error_message = "모델 이름을 찾을 수 없어요. 모델 이름을 확인해 주세요."
+        except anthropic.BadRequestError as e:
+            error_message = f"요청이 잘못되었거나 사용 한도에 도달했어요. ({e.message})"
+        except anthropic.APIConnectionError:
+            error_message = "서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
+        except anthropic.APIStatusError as e:
+            error_message = f"API 오류가 발생했어요. 상태 코드: {e.status_code}"
+
+        if error_message != "":
+            st.session_state["messages"].pop()
+            st.error(error_message + " 방금 질문은 취소되었습니다.")
+        elif answer == "":
+            st.session_state["messages"].pop()
+            st.warning("답이 비어 있어요. 방금 질문은 취소되었습니다.")
+        else:
+            add_message(st.session_state["messages"], "assistant", answer)
+
+            try:
+                db_save_message(supabase, st.session_state["user_id"], ROOM, "user", question)
+                db_save_message(supabase, st.session_state["user_id"], ROOM, "assistant", answer)
+            except APIError as e:
+                st.warning(f"DB 저장에 실패했어요. 이 대화는 다음에 불러오지 못할 수 있어요: {e}")
+
+            cost = calculate_cost(usage["input_tokens"], usage["output_tokens"])
+            st.session_state["total_cost"] = st.session_state["total_cost"] + cost
+            st.session_state["total_input"] = st.session_state["total_input"] + usage["input_tokens"]
+            st.session_state["total_output"] = st.session_state["total_output"] + usage["output_tokens"]
+
+with st.sidebar:
+    st.header("대화 정보")
+
+    if st.button("대화 기록 지우기"):
+        try:
+            db_delete_room(supabase, ROOM)
+        except APIError as e:
+            st.error(f"기록을 지우지 못했어요: {e}")
+        else:
+            st.session_state["messages"] = []
+            st.session_state["total_cost"] = 0
+            st.session_state["total_input"] = 0
+            st.session_state["total_output"] = 0
+            st.rerun()
+
+    col1, col2 = st.columns(2)
+    col1.metric("메시지 개수", len(st.session_state["messages"]))
+    col2.metric("누적 비용", f"${st.session_state['total_cost']:.8f}")
+
+    st.write(f"누적 입력 Token: {st.session_state['total_input']}")
+    st.write(f"누적 출력 Token: {st.session_state['total_output']}")
+    st.caption("새로고침(F5)하면 로그인이 풀립니다. 대화는 저장되어 있어서 다시 로그인하면 불러옵니다.")
+```
+
+```bash
+streamlit run streamlit_app.py
+```
+
+확인 순서와 예상 결과:
+
+1. 처음에는 **로그인** 화면만 보입니다.
+2. `student1@example.com`으로 로그인하면 챗봇 화면과 사이드바 맨 위의 `로그인: student1@example.com`, **로그아웃** 버튼이 보입니다.
+3. 메시지를 보내면 답이 나오고, 같은 내용이 DB의 `web` 방에 저장됩니다.
+4. F5로 새로고침하면 로그인 화면으로 돌아가고, 다시 로그인하면 3번의 대화가 보입니다.
+5. 로그아웃 후 `student2@example.com`으로 로그인하면 대화가 비어 있습니다.
+6. **대화 기록 지우기**를 누르면 화면과 DB의 `web` 방이 모두 지워집니다.
+
+이 앱의 로그인·저장·불러오기·지우기 흐름을 가짜 로그인·DB 함수로 시험해서 확인했습니다. 실제 Supabase와 Claude에 연결한 결과는 위 예상입니다.
+
+> **`AuthError`로 바꾼 이유:** 처음에는 `AuthApiError`만 잡았는데, 이메일이나 비밀번호가 비어 있으면 패키지가 서버에 보내기 전에 `AuthInvalidCredentialsError`를 내며, 이 오류는 `AuthApiError`가 아니라서 잡히지 않고 빨간 오류 화면이 떴습니다. 두 오류의 공통 부모가 `AuthError`입니다.
+
+### 실습 10. 배포 확인
+
+배포 환경에도 Supabase 값이 필요합니다. 키는 Git에 올리지 않으므로 Streamlit Community Cloud의 설정에 입력합니다. 공식 문서([앱 설정](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/app-settings), [Secrets 관리](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management))의 안내입니다.
+
+- 새로 배포할 때는 **Advanced settings**의 Secrets 칸에 로컬 `secrets.toml`의 내용을 붙여넣고 Save를 누릅니다.
+- 배포된 앱의 비밀 값은 앱 설정(Settings)의 **Secrets** 탭에서 고칩니다.
+- 문서에서 이미 배포된 앱의 **브랜치를 바꾸는 방법**과 **Secrets 저장 후 재시작이 필요한지**는 확인하지 못했습니다.
+
+이번에는 기존 브랜치 24 앱을 그대로 두고 **브랜치 30으로 새 앱**을 만들었습니다.
+
+1. `.streamlit/secrets.toml`의 내용 전체를 복사합니다. (항목: `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`)
+2. share.streamlit.io에서 **Create app**: Repository `devgreact/ai-chatbot-python-education`, Branch `30`, Main file path `streamlit_app.py`.
+3. **Advanced settings**: Python 3.12, Secrets 칸에 1번 내용을 붙여넣고 Save → Deploy.
+4. 배포 주소에서 실습 9의 확인 순서 1~5를 확인합니다.
+
+> **주의:** Secrets 화면은 캡처해서 공유하지 않습니다. 키가 그대로 보입니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                                        | 원인과 해결                                                                                             |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `ModuleNotFoundError: No module named 'supabase'`           | 가상환경이 꺼져 있거나 설치하지 않았습니다. 프롬프트의 `(.venv)`와 `pip install supabase`를 확인합니다. |
-| `KeyError: 'SUPABASE_URL'`                                  | `secrets.toml`에 항목이 없거나 이름이 다릅니다. `python check_supabase_secrets.py`를 실행해 봅니다.     |
-| 연결 오류, 키 오류                                          | 주소나 키를 잘못 복사했거나 프로젝트가 일시 정지되었을 수 있습니다. 대시보드에서 확인합니다.            |
-| 행이 `0`개로 나옴                                           | 해당 동작의 정책이 없습니다. `pg_policies` 확인 쿼리로 정책 3개를 확인합니다.                           |
-| `new row violates row-level security policy`                | 추가 정책(`temp_anon_insert`)이 없거나 `to anon`이 빠졌습니다.                                          |
-| `42501`                                                     | 권한(grant)이 정책보다 먼저 검사됩니다. 오류 내용을 확인합니다.                                         |
-| `ImportError: cannot import name 'db_save_message'`         | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                         |
-| `requirements.txt`에 `langchain-anthropicsupabase`처럼 붙음 | `echo`로 추가해서 줄바꿈이 빠졌습니다. VSCode에서 새 줄로 고칩니다.                                     |
-| 삭제했는데 다른 방의 행도 사라짐                            | `.eq("room", ...)`를 빼먹었습니다. `.delete()`에는 항상 `.eq(...)`를 붙입니다.                          |
-| 같은 행이 여러 번 저장됨                                    | `db_insert.py`를 여러 번 실행했습니다. `.delete().eq("room", "py-test")`로 지웁니다.                    |
-| `IndexError: list index out of range`                       | `response.data`가 비어 있습니다. 조회 정책이나 저장 여부를 확인합니다.                                  |
+| 증상                                                                                           | 원인과 해결                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AuthInvalidCredentialsError: You must provide either an email or phone number and a password` | 이메일 또는 비밀번호가 비어 있습니다. 입력을 확인하고, 코드에서는 `AuthApiError`가 아니라 `AuthError`로 잡습니다. 폼 안에서는 비밀번호를 입력한 뒤 `Enter`로 제출해 봅니다. |
+| `Email not confirmed`                                                                          | 실습 2의 **Confirm email**이 꺼지지 않았습니다.                                                                                                                             |
+| 가입 후 `session`이 `None`                                                                     | 이메일 확인이 켜져 있습니다.                                                                                                                                                |
+| `column "user_id" contains null values`                                                        | `DELETE FROM messages;`를 먼저 하지 않았습니다.                                                                                                                             |
+| `information_schema` 결과가 17행                                                               | `table_schema = 'public'` 조건이 없어서 `realtime.messages` 같은 다른 스키마의 같은 이름 표까지 나왔습니다.                                                                 |
+| `policy ... already exists` / `does not exist`                                                 | 이미 만들었거나 이미 지웠습니다. `pg_policies`로 현재 정책을 확인합니다.                                                                                                    |
+| 로그인하지 않았는데 행이 보임                                                                  | 임시 정책(`temp_anon_...`)이 남아 있습니다.                                                                                                                                 |
+| 사용자 2에게 사용자 1의 행이 보임                                                              | 임시 정책이 남았거나 `to authenticated`가 빠진 정책이 있습니다.                                                                                                             |
+| `new row violates row-level security policy`                                                   | 다른 사용자의 id를 넘겼거나 로그인하지 않았습니다.                                                                                                                          |
+| `TypeError: db_save_message() missing 1 required positional argument`                          | `user_id` 인자가 빠졌습니다. 인자 순서는 `supabase, user_id, room, role, content`입니다.                                                                                    |
+| 웹 앱에서 다른 사람의 대화가 남아 보임                                                         | 로그아웃할 때 `messages`를 `pop`으로 지우지 않았습니다.                                                                                                                     |
+| 배포 앱에서 `KeyError: 'SUPABASE_URL'`                                                         | Cloud Secrets에 항목이 빠졌거나 이름이 다릅니다.                                                                                                                            |
+| 배포 시 `This repository does not exist` 등                                                    | 저장소 접근 권한(Linked accounts)과 브랜치 이름을 확인합니다.                                                                                                               |
 
 ### 확인 문제
 
-**문제 1.** RLS가 켜져 있고 정책이 없는 표를 publishable 키로 `select` 했더니 오류 없이 빈 리스트가 돌아왔습니다. 왜 그렇습니까?
+**문제 1.** 사용자별 정책을 만들려면 `messages` 표에 왜 `user_id` 열이 필요합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-RLS가 켜져 있고 정책이 없으면 publishable 키로 접근한 요청에는 데이터가 하나도 돌아오지 않기 때문입니다. 연결과 키는 정상이고, 대시보드에서 행이 보이는 것은 관리자로 보고 있어서입니다. 정책을 만들어 권한을 주어야 합니다.
+정책이 "이 행의 주인이 요청한 로그인 사용자와 같은가"를 `auth.uid()`와 행의 `user_id`로 비교하기 때문입니다. 행마다 주인의 id가 적혀 있어야 비교할 수 있습니다.
 
 </details>
 
-**문제 2.** 아래 SQL을 `supabase`로 바꿔 보세요.
-
-```sql
-SELECT role, content FROM messages WHERE room = '방1' ORDER BY id DESC LIMIT 2;
-```
+**문제 2.** 정책에서 `to authenticated`를 빼면 어떻게 됩니까?
 
 <details>
 <summary>정답 보기</summary>
 
-```python
-response = (
-    supabase.table("messages")
-    .select("role, content")
-    .eq("room", "방1")
-    .order("id", desc=True)
-    .limit(2)
-    .execute()
-)
-```
+`to`가 없는 정책은 `public`에 적용되어 로그인하지 않은 `anon`까지 포함됩니다. 그래서 항상 역할을 적습니다. (`auth.uid()`가 `null`이라 비교가 참이 되지는 않지만, 정책의 대상 범위가 넓어지는 것 자체가 위험한 습관입니다.)
 
 </details>
 
-**문제 3.** `.order("id", desc=True).limit(3)`으로 가져온 최근 3개를 Claude에게 보내려면 무엇을 해야 합니까?
+**문제 3.** `using`과 `with check`는 각각 언제 쓰고, 조회·추가·삭제 정책에는 어느 것을 씁니까?
 
 <details>
 <summary>정답 보기</summary>
 
-최근 것이 먼저 오므로 `리스트.reverse()`로 **오래된 순서로 뒤집어서** 보냅니다. 대화는 오래된 것부터 보내야 하기 때문입니다.
+`using`은 **이미 있는 행**이 대상이 될 수 있는 조건이고, `with check`는 **새로 넣을 행**이 만족해야 하는 조건입니다. 조회와 삭제는 `using`, 추가는 `with check`를 씁니다.
 
 </details>
 
-**문제 4.** `.select("role, content")`로 가져온 `response.data`를 변환 없이 `ask_chain`에 넘길 수 있는 이유는 무엇입니까?
+**문제 4.** 사용자 2가 사용자 1의 방을 `delete`했더니 오류 없이 `0`개가 지워졌다고 나옵니다. 왜 그렇습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-행이 `{"role": ..., "content": ...}` 딕셔너리로 오고, 이것이 브랜치 25부터 쓰던 메시지 모양과 똑같기 때문입니다.
+정책 때문에 사용자 2에게는 사용자 1의 행이 **보이지 않으므로** 삭제 대상 자체가 0개이기 때문입니다. 오류가 아니라 "내 행 중 조건에 맞는 것이 없음"입니다.
 
 </details>
 
-**문제 5.** `supabase.table("messages").delete().execute()`처럼 `.eq(...)` 없이 실행하면 어떻게 됩니까?
+**문제 5.** 웹 앱에서 Supabase 클라이언트를 모든 방문자가 함께 쓰면 왜 문제가 됩니까? 어떻게 해결했습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`WHERE`가 없는 `DELETE`와 같아서 조건에 맞는 행이 아니라 **표의 모든 행**이 대상이 됩니다. (정책이 허용하는 행 범위 안에서.) 항상 `.eq(...)` 같은 조건을 붙입니다.
+로그인하면 그 클라이언트의 이후 모든 요청에 로그인 정보가 붙기 때문에, 한 사람이 로그인한 상태가 다른 방문자의 요청에도 적용될 수 있습니다. 클라이언트를 `st.session_state`에 넣어 **방문자마다 하나씩** 만들어 해결했습니다.
 
 </details>
 
-**문제 6.** 이번 브랜치에서 임시 정책 `to anon using (true)`를 쓴 것의 위험은 무엇이며, 언제 바꿉니까?
+**문제 6.** 이메일을 비워 두고 로그인했더니 `AuthInvalidCredentialsError`로 빨간 오류 화면이 떴습니다. `except AuthApiError`로는 왜 잡히지 않았고, 어떻게 고칩니까?
 
 <details>
 <summary>정답 보기</summary>
 
-프로젝트 주소와 publishable 키를 아는 사람은 누구나 `messages` 표를 읽고 쓸 수 있게 됩니다. 그래서 임시로만 쓰고, 키를 공개하지 않으며, 표에 민감한 내용을 넣지 않습니다. 브랜치 30에서 로그인을 붙이면서 이 정책을 지우고 사용자별 정책으로 바꿉니다.
+`AuthInvalidCredentialsError`는 `AuthApiError`가 아니라 `AuthError`의 다른 자식 오류이기 때문입니다. 둘의 공통 부모인 `AuthError`로 잡고, 빈 입력은 서버에 묻기 전에 먼저 걸러서 안내합니다.
 
 </details>
 
 ### 핵심 정리
 
-- `supabase` 패키지의 `create_client(주소, 키)`로 연결하고, `.table().select().eq().order().limit().execute()`처럼 SQL을 쪼갠 모양으로 씁니다. `.execute()`를 해야 요청이 나가고, 결과는 `response.data`(행 딕셔너리의 리스트)입니다.
-- RLS가 켜져 있고 정책이 없으면 키로 접근해도 행이 0개로 돌아옵니다. 이것이 안전한 기본값이고, 정책으로 필요한 만큼만 권한을 줍니다.
-- 이번에는 `anon`에게 조회·추가·삭제를 허용하는 **임시 정책**과 publishable 키를 선택했습니다. secret 키는 RLS를 건너뛰는 백엔드 전용이라 쓰지 않았습니다. 임시 정책은 브랜치 30에서 사용자별 정책으로 바꿉니다.
-- `insert`는 딕셔너리(키 = 열 이름)로 저장하고, `delete`에는 항상 `.eq(...)`를 붙입니다.
-- `.select("role, content")`로 가져온 행은 메시지 모양 그대로라서 Claude에게 바로 보낼 수 있습니다. 최근 n개는 `desc=True` + `limit`로 가져온 뒤 `.reverse()`로 뒤집습니다.
-- 저장·조회·삭제는 `chatbot.py`의 `db_save_message`, `db_load_messages`, `db_delete_room`으로 묶고, `supabase` 클라이언트를 인자로 받습니다.
-- DB에 저장하면 프로그램을 껐다 켜도 기억합니다. 답이 성공한 뒤에만 저장해서 질문만 남는 일을 막습니다.
-- 다음 브랜치(30)에서는 로그인과 RLS(사용자별 정책)를 배웁니다. (강사 제공)
+- 사용자 관리는 Supabase Auth가 하고, Python에서는 `sign_up`, `sign_in_with_password`, `sign_out`으로 다룹니다. 로그인하면 그 클라이언트의 요청에 로그인 정보가 자동으로 붙습니다.
+- 사용자별 분리는 `user_id` 열과 `auth.uid()` 비교 정책으로 합니다. 정책에는 `to authenticated`를 명시하고 `(select auth.uid())`로 감쌉니다.
+- 임시 정책(`to anon using (true)`)은 지우고, 조회·추가·삭제 정책을 따로 만들었습니다. 조회·삭제 코드는 바꾸지 않아도 내 행만 다룹니다.
+- 로그인하지 않은 요청과 다른 사용자는 행이 보이지 않고, 남의 이름으로 저장하거나 남의 행을 지울 수 없습니다.
+- 웹 앱에서는 방문자마다 클라이언트를 따로 만들고, 로그아웃하면 화면의 대화를 지웁니다. 로그인·가입 오류는 `AuthError`로 잡습니다.
+- 이메일 확인은 실습 동안만 껐습니다. 실제 서비스 전에 다시 켤지는 브랜치 51에서 정합니다.
+- 다음 브랜치(31)는 Structured Output입니다.
