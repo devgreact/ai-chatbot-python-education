@@ -17,14 +17,37 @@ from chatbot import (
     db_delete_room,
     db_load_messages,
     db_save_message,
+    generate_screen,
     limit_messages,
     make_review_llm,
+    make_screen_llm,
     personas,
 )
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
 
 ROOM = "web"
+
+
+def render_block(block):
+    if block.type == "metric":
+        st.metric(block.label, block.value)
+    elif block.type == "list":
+        st.write("**" + block.title + "**")
+        for item in block.items:
+            st.write("- " + item)
+    elif block.type == "table":
+        rows = []
+        for row in block.rows:
+            rows.append(dict(zip(block.columns, row)))
+        st.table(rows)
+
+
+def render_screen(screen):
+    st.subheader(screen.title)
+    for block in screen.blocks:
+        render_block(block)
+
 
 client = anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
 
@@ -34,6 +57,13 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 review_llm = make_review_llm(llm)
+screen_llm = make_screen_llm(
+    ChatAnthropic(
+        model="claude-haiku-5-5",
+        api_key=st.secrets["ANTHROPIC_API_KEY"],
+        max_tokens=2000,
+    )
+)
 
 st.title("AI Chat Studio Python")
 st.caption("Claude와 대화하는 챗봇입니다. 아래 입력창에 메시지를 입력해 대화를 시작해 보세요.")
@@ -110,7 +140,7 @@ with st.sidebar:
         st.session_state["total_output"] = 0
         st.rerun()
 
-    mode = st.radio("화면", ["대화", "후기 분석"])
+    mode = st.radio("화면", ["대화", "후기 분석", "화면 구성"])
 
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
@@ -161,6 +191,28 @@ if mode == "후기 분석":
                 for point in review.bad_points:
                     st.write("- " + point)
 
+                st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+
+    st.stop()
+
+# 화면 구성: Claude가 쓴 주문서(Screen)를 숫자 칸, 목록, 표로 그립니다.
+if mode == "화면 구성":
+    st.subheader("화면 구성")
+    st.caption("원하는 내용을 적으면 Claude가 숫자 칸, 목록, 표로 화면을 구성해 줍니다.")
+    screen_request = st.text_area("무엇을 보여 드릴까요?", height=120)
+
+    if st.button("화면 만들기"):
+        try:
+            screen, in_tokens, out_tokens, message = generate_screen(screen_llm, screen_request)
+        except anthropic.APIError as e:
+            st.error(f"Claude 호출 중 오류가 났어요: {e}")
+        else:
+            if screen is None:
+                st.warning(message)
+            else:
+                render_screen(screen)
+                if message != "":
+                    st.info(message)
                 st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
 
     st.stop()

@@ -279,3 +279,96 @@ def analyze_review(review_llm, text):
         return None, in_tokens, out_tokens, f"양식에 맞지 않는 답이 왔어요: {result['parsing_error']}"
 
     return result["parsed"], in_tokens, out_tokens, ""
+
+class Metric(BaseModel):
+    """큰 숫자 칸 하나"""
+
+    type: Literal["metric"]
+    label: str = Field(description="칸 이름. 예: 총 지출")
+    value: str = Field(description="보여 줄 값. 예: 8만 원")
+
+
+class BulletList(BaseModel):
+    """글머리 목록"""
+
+    type: Literal["list"]
+    title: str = Field(description="목록 제목")
+    items: list[str] = Field(description="목록의 항목들")
+
+
+class Table(BaseModel):
+    """표"""
+
+    type: Literal["table"]
+    columns: list[str] = Field(description="열 이름들")
+    rows: list[list[str]] = Field(description="행들. 각 행은 열 개수와 같은 길이의 글자 목록")
+
+
+class Screen(BaseModel):
+    """화면 하나: 제목과 블록들"""
+
+    title: str = Field(description="화면 제목")
+    blocks: list[Metric | BulletList | Table] = Field(description="위에서 아래로 보여 줄 블록들")
+
+
+def make_screen_llm(llm):
+    return llm.with_structured_output(Screen, include_raw=True)
+
+def fix_screen(screen, max_blocks=6):
+    # 돌려주는 값: (고친 주문서 또는 None, 안내 글 목록)
+    notes = []
+
+    if len(screen.blocks) > max_blocks:
+        notes.append(f"블록이 {len(screen.blocks)}개라서 앞의 {max_blocks}개만 보여 줘요.")
+        screen.blocks = screen.blocks[:max_blocks]
+
+    kept = []
+    for block in screen.blocks:
+        if block.type == "table":
+            width = len(block.columns)
+            if width == 0 or len(block.rows) == 0:
+                notes.append("비어 있는 표 하나는 건너뛰었어요.")
+                continue
+
+            fixed_rows = []
+            changed = 0
+            for row in block.rows:
+                if len(row) != width:
+                    changed = changed + 1
+                    row = (row + [""] * width)[:width]
+                fixed_rows.append(row)
+            block.rows = fixed_rows
+
+            if changed > 0:
+                notes.append(f"표에서 열 개수와 길이가 다른 행 {changed}개를 맞췄어요.")
+        kept.append(block)
+
+    if len(kept) == 0:
+        notes.append("보여 줄 블록이 없어요.")
+        return None, notes
+
+    screen.blocks = kept
+    return screen, notes
+
+
+def generate_screen(screen_llm, request):
+    # 돌려주는 값: (주문서 또는 None, 입력 Token, 출력 Token, 안내 글)
+    if request.strip() == "":
+        return None, 0, 0, "요청이 비어 있어요."
+
+    result = screen_llm.invoke(
+        "사용자의 요청에 맞는 화면을 블록으로 구성해 주세요. "
+        "숫자 하나를 강조할 때는 metric, 항목 나열은 list, 항목별 비교는 table을 쓰세요. "
+        "표의 각 행은 열 개수와 같은 길이로 만드세요.\n\n"
+        f"요청: {request}"
+    )
+
+    usage = result["raw"].usage_metadata
+    in_tokens = usage["input_tokens"]
+    out_tokens = usage["output_tokens"]
+
+    if result["parsing_error"] is not None:
+        return None, in_tokens, out_tokens, f"양식에 맞지 않는 주문서가 왔어요: {result['parsing_error']}"
+
+    screen, notes = fix_screen(result["parsed"])
+    return screen, in_tokens, out_tokens, " ".join(notes)
