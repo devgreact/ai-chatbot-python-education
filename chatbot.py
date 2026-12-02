@@ -201,3 +201,14 @@ def get_history(histories, session_id):
     if session_id not in histories:
         histories[session_id] = []
     return histories[session_id]
+
+def limit_messages(messages, max_pairs):
+    if max_pairs is None:
+        return messages
+
+    keep = max_pairs * 2 + 1
+
+    if len(messages) <= keep:
+        return messages
+
+    return messages[-keep:]

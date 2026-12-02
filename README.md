@@ -1,62 +1,66 @@
-## 25. Memory 원리
+## 26. 기록 제한 · 새 대화
 
-> 브랜치: `25` / 학습 시간: 2시간
+> 브랜치: `26` / 학습 시간: 2시간
 
 ### 목표
 
-- Claude는 이전 대화를 스스로 기억하지 못하고, "기억"은 우리가 기록을 모아 두었다가 **매번 다시 보내는 것**임을 확인합니다.
-- 대화방 번호(`session_id`)별로 기록을 보관하는 보관함(딕셔너리)을 직접 만듭니다.
-- 보관함과 체인(`ask_chain`)을 연결해서 대화방 두 개를 오가며 **방마다 기억이 따로 있는 것**을 확인합니다.
-- 보관함 함수를 `chatbot.py`로 옮겨 여러 파일에서 가져다 씁니다.
-- 직접 만든 방식이 LangChain이 권하는 최신 방식(체크포인터 + `thread_id`)과 어떻게 대응되는지 이해합니다.
+- 대화가 길어질수록 **입력 Token과 비용이 계속 커지는 것**을 숫자로 확인합니다.
+- 기록 전체가 아니라 **최근 N쌍만** Claude에게 보내는 방법(`리스트[-n:]`)을 익히고, `limit_messages` 함수로 만듭니다.
+- 기록이 잘려도 **화면(원래 기록)은 그대로**이고, 잘린 것은 보낼 목록뿐인 것을 확인합니다.
+- 현재 방의 기록을 비워 **새 대화**를 시작하는 기능(`/새대화`)을 만듭니다.
+- 웹 화면 사이드바에 체크박스와 슬라이더를 추가해 기록 제한을 직접 조절합니다.
 
 ### 핵심 개념
 
-| 개념                                 | 설명                                                                                                          |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| 상태 없음 (stateless)                | Claude는 호출할 때마다 우리가 보낸 내용만 보고 답합니다. 이전 호출을 기억하지 못합니다.                       |
-| Memory(기억)                         | Claude가 기억하는 것이 아니라, 이전 대화(메시지 리스트)를 모아 두었다가 **매번 다시 보내 주는 것**입니다.     |
-| `session_id`                         | 대화방을 구분하는 이름표입니다. (예: `"방1"`, `"방2"`)                                                        |
-| 보관함                               | `{방 번호: 그 방의 메시지 리스트}` 모양의 딕셔너리입니다. 변수 이름은 `histories`입니다.                      |
-| `get_history(histories, session_id)` | 방 번호로 기록을 꺼냅니다. 처음 꺼내는 방이면 빈 리스트를 새로 만들어 줍니다.                                 |
-| `not in`                             | 딕셔너리의 키 중에 값이 **없으면** `True`입니다.                                                              |
-| `is`                                 | 두 값이 **같은 리스트 자체**인지 확인합니다.                                                                  |
-| `list(딕셔너리.keys())`              | 딕셔너리의 키들을 리스트로 만들어 보여 줍니다.                                                                |
-| `for 키 in 딕셔너리:`                | 딕셔너리를 `for`로 돌리면 키가 하나씩 나옵니다.                                                               |
-| `글[1:]`                             | 글자 1번 위치부터 끝까지 잘라 냅니다. (위치는 0부터 셉니다.)                                                  |
-| `글.startswith("/")`                 | 글이 `/`로 시작하면 `True`입니다.                                                                             |
-| 체크포인터 / `thread_id`             | LangChain이 권하는 최신 방식입니다. 우리가 만든 보관함이 체크포인터, `session_id`가 `thread_id`에 대응합니다. |
+| 개념                                  | 설명                                                                                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 기록과 비용                           | 기억을 위해 매 질문마다 이전 대화 전체를 다시 보내므로, 대화가 길어질수록 입력 Token과 비용이 계속 늘어납니다.                 |
+| 기록 제한                             | 보낼 때 최근 대화만 남기고 오래된 앞부분은 보내지 않습니다. 대가로 **잘려 나간 내용은 Claude가 모르게** 됩니다.                |
+| `리스트[-5:]`                         | **뒤에서 5개**를 잘라 새 리스트를 만듭니다. 리스트가 5개보다 짧으면 있는 만큼만 나옵니다.                                      |
+| `리스트[:3]`                          | **앞에서 3개**를 잘라 새 리스트를 만듭니다.                                                                                    |
+| `리스트[-1]`                          | 리스트의 맨 마지막 항목입니다.                                                                                                 |
+| `max_pairs`                           | 남길 "질문·답 쌍"의 수입니다. 남길 메시지 수는 `max_pairs * 2 + 1`이고, `+ 1`은 방금 한 질문입니다.                            |
+| 홀수 개로 자르기                      | 기록은 `user, assistant, ..., user` 순서로 쌓이고 마지막이 방금 한 질문이라, **홀수 개**로 자르면 첫 메시지도 `user`가 됩니다. |
+| `max_pairs is None`                   | "제한 없음"이라는 뜻으로 기록을 그대로 돌려줍니다.                                                                             |
+| 원본 보존                             | 자르면 새 리스트가 만들어지므로 **원래 기록은 그대로**입니다. 화면에는 전체 대화를, Claude에게는 최근 부분만 보낼 수 있습니다. |
+| 새 대화                               | 현재 방의 기록을 `histories[session_id] = []`로 비웁니다. 기록이 비면 Claude는 이전 내용을 다시 모르게 됩니다.                 |
+| `f"질문{number}"`                     | 글 안에 변수 값을 넣는 f-string입니다.                                                                                         |
+| `range(1, 6)`                         | 1, 2, 3, 4, 5로 바뀌며 5번 반복하는 `for`문에 씁니다.                                                                          |
+| `st.checkbox("글", value=True)`       | 체크 상자를 만들고, 체크되어 있으면 `True`를 돌려줍니다.                                                                       |
+| `st.slider("글", 최소, 최대, 기본값)` | 막대를 끌어 숫자를 고르는 위젯입니다. 고른 숫자를 돌려줍니다.                                                                  |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 25
+git switch -c 26
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 24
+On branch 25
 nothing to commit, working tree clean
-Switched to a new branch '25'
+Switched to a new branch '26'
   01
   ...
-  24
-* 25
+  25
+* 26
   main
 ```
 
-### 실습 2. Claude는 기억하지 못한다: 기록 없이 vs 기록과 함께
+### 실습 2. 대화가 길어질수록 입력 Token이 커지는 것 측정
 
-프로젝트 최상위 폴더에 `memory_stateless.py`를 만듭니다. 두 호출의 마지막 질문은 똑같고, **앞에 기록이 있느냐 없느냐**만 다릅니다.
+프로젝트 최상위 폴더에 `memory_growth.py`를 만듭니다. 사람이 입력하지 않고 질문 6개를 코드가 차례로 보냅니다.
 
 ```python
-# 기록을 안 보낼 때와 보낼 때 비교 (터미널 실습)
+# 대화가 길어질수록 입력 Token이 커지는 것 측정하기 (터미널 실습)
 
 import tomllib
+import anthropic
 from langchain_anthropic import ChatAnthropic
+from chatbot import add_message, ask_chain, calculate_cost, personas, build_system_prompt
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
@@ -67,114 +71,144 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 
-system_message = {
-    "role": "system",
-    "content": "당신은 간결한 도우미입니다. 모든 답은 한 문장으로 합니다.",
-}
+system_prompt = build_system_prompt(personas["간결한 도우미"])
 
-print("[1] 기록 없이 두 번째 질문만 보내기")
-response1 = llm.invoke([
-    system_message,
-    {"role": "user", "content": "내 이름이 뭐라고 했지?"},
-])
-print("Claude:", response1.text)
-
-print("\n[2] 첫 대화 기록과 함께 보내기")
-history = [
-    {"role": "user", "content": "안녕, 내 이름은 지민이야."},
-    {"role": "assistant", "content": "안녕하세요, 지민 님!"},
-    {"role": "user", "content": "내 이름이 뭐라고 했지?"},
+questions = [
+    "파이썬 리스트가 뭐야?",
+    "딕셔너리는 뭐야?",
+    "튜플은 뭐야?",
+    "집합(set)은 뭐야?",
+    "for문은 뭐야?",
+    "함수는 뭐야?",
 ]
-response2 = llm.invoke([system_message] + history)
-print("Claude:", response2.text)
+
+messages = []
+total_input = 0
+total_cost = 0
+turn = 0
+
+print("번호 | 보낸 메시지 수 | 입력 Token | 출력 Token")
+
+for question in questions:
+    turn = turn + 1
+    add_message(messages, "user", question)
+
+    try:
+        answer, in_tokens, out_tokens = ask_chain(llm, messages, system_prompt)
+    except anthropic.APIError as e:
+        print("오류가 발생했어요:", e)
+        break
+
+    add_message(messages, "assistant", answer)
+
+    total_input = total_input + in_tokens
+    total_cost = total_cost + calculate_cost(in_tokens, out_tokens)
+
+    print(f"{turn} | {len(messages) - 1} | {in_tokens} | {out_tokens}")
+
+print(f"\n입력 Token 합계: {total_input}")
+print(f"누적 비용: ${total_cost:.8f}")
 ```
 
 ```bash
-python memory_stateless.py
+python memory_growth.py
 ```
 
-예상 결과(답은 실행마다 다릅니다):
+예상 결과(숫자는 실행마다 다릅니다):
 
 ```text
-[1] 기록 없이 두 번째 질문만 보내기
-Claude: (이름을 알려 주신 적이 없어서 알 수 없다는 취지의 답)
+번호 | 보낸 메시지 수 | 입력 Token | 출력 Token
+1 | 1 | NNN | NN
+2 | 3 | NNN | NN
+3 | 5 | NNN | NN
+4 | 7 | NNN | NN
+5 | 9 | NNN | NN
+6 | 11 | NNN | NN
 
-[2] 첫 대화 기록과 함께 보내기
-Claude: (지민이라는 답)
+입력 Token 합계: NNNN
+누적 비용: $0.0000NNNN
 ```
 
-- `[system_message] + history`는 리스트 더하기입니다. 규칙(`system`)을 맨 앞에 붙입니다.
-- Memory는 Claude의 능력이 아니라 **우리가 기록을 보내 주는 일**입니다.
+- "보낸 메시지 수"는 `1, 3, 5, 7, 9, 11`로 늘고, **입력 Token도 매번 늘어납니다.** 출력 Token은 답이 짧아서 크게 변하지 않습니다.
+- `len(messages) - 1`은 호출이 끝나면 답이 하나 더 쌓여 있으므로, 방금 보낸 개수를 맞추려고 `1`을 뺀 것입니다.
 
-### 실습 3. 대화방별 기록 보관함 만들기
+### 실습 3. 최근 N쌍만 남기기
 
-프로젝트 최상위 폴더에 `memory_store.py`를 만듭니다. Claude를 호출하지 않으므로 비용이 들지 않습니다.
+Claude를 호출하지 않으므로 비용이 들지 않습니다. 프로젝트 최상위 폴더에 `memory_limit.py`를 만듭니다.
 
 ```python
-# 대화방별 기록 보관함 만들기 (Claude 호출 없음)
+# 기록 제한: 최근 N쌍만 남기기 (Claude 호출 없음)
 
 from chatbot import add_message
 
-histories = {}
+messages = []
 
+for number in range(1, 6):
+    add_message(messages, "user", f"질문{number}")
+    add_message(messages, "assistant", f"답{number}")
 
-def get_history(histories, session_id):
-    if session_id not in histories:
-        histories[session_id] = []
-    return histories[session_id]
+add_message(messages, "user", "질문6")
 
+print("전체 메시지 수:", len(messages))
 
-print("처음 방 목록:", list(histories.keys()))
+max_pairs = 2
+keep = max_pairs * 2 + 1
+print("남길 메시지 수:", keep)
 
-history_a = get_history(histories, "방1")
-add_message(history_a, "user", "안녕, 내 이름은 지민이야.")
-add_message(history_a, "assistant", "안녕하세요, 지민 님!")
+recent = messages[-keep:]
 
-history_b = get_history(histories, "방2")
-add_message(history_b, "user", "영어 단어 apple 뜻이 뭐야?")
-
-print("방 목록:", list(histories.keys()))
-print("방1 메시지 수:", len(get_history(histories, "방1")))
-print("방2 메시지 수:", len(get_history(histories, "방2")))
-print("방1을 다시 꺼내면 같은 리스트인가?", get_history(histories, "방1") is history_a)
-print("방3 (처음 꺼냄) 메시지 수:", len(get_history(histories, "방3")))
-print("방 목록:", list(histories.keys()))
-
-print()
-print("[방1 내용]")
-for message in get_history(histories, "방1"):
+print("\n[보낼 메시지]")
+for message in recent:
     print(message["role"], ":", message["content"])
+
+print("\n보낼 메시지 수:", len(recent))
+print("첫 메시지의 역할:", recent[0]["role"])
+print("마지막 메시지의 역할:", recent[-1]["role"])
+print("원래 기록의 메시지 수 (그대로여야 함):", len(messages))
+
+short = messages[:3]
+print("\n짧은 기록(3개)에 [-5:]를 적용하면:", len(short[-keep:]), "개")
 ```
 
 ```bash
-python memory_store.py
+python memory_limit.py
 ```
 
 실행 결과(같은 로직을 실행해 확인한 출력):
 
 ```text
-처음 방 목록: []
-방 목록: ['방1', '방2']
-방1 메시지 수: 2
-방2 메시지 수: 1
-방1을 다시 꺼내면 같은 리스트인가? True
-방3 (처음 꺼냄) 메시지 수: 0
-방 목록: ['방1', '방2', '방3']
+전체 메시지 수: 11
+남길 메시지 수: 5
 
-[방1 내용]
-user : 안녕, 내 이름은 지민이야.
-assistant : 안녕하세요, 지민 님!
+[보낼 메시지]
+user : 질문4
+assistant : 답4
+user : 질문5
+assistant : 답5
+user : 질문6
+
+보낼 메시지 수: 5
+첫 메시지의 역할: user
+마지막 메시지의 역할: user
+원래 기록의 메시지 수 (그대로여야 함): 11
+
+짧은 기록(3개)에 [-5:]를 적용하면: 3 개
 ```
 
-- 방3은 처음 꺼내는 순간 빈 리스트로 만들어져서 메시지 수가 `0`이고, 방 목록에 추가됩니다.
-- `is`가 `True`이면 방1을 다시 꺼내도 **같은 기록**이라는 뜻입니다.
+- 질문1~3과 답1~3은 잘려 나가서 Claude는 **질문4부터**만 봅니다. 이름 같은 앞부분의 정보는 잊어버립니다.
+- 자른 기록이 항상 `user`로 시작하도록 **홀수 개**로 자릅니다. Claude API 문서는 [요청 안에서 같은 역할의 메시지가 연속되면 하나의 턴으로 합쳐진다](https://platform.claude.com/docs/en/api/messages)고 설명합니다. "첫 메시지는 반드시 `user`여야 한다"는 규칙은 문서에서 확인하지 못했지만, 안전하게 항상 `user`로 시작하게 만들었습니다.
 
-### 실습 4. 보관함 + 체인: 대화방 두 개로 대화하기
+### 실습 4. 새 대화: 현재 방의 기록 지우기
 
-보관함과 브랜치 23의 `ask_chain`을 연결합니다. 흐름은 매번 같습니다. **방 번호로 기록을 꺼내고 → 질문을 더하고 → Claude에게 보내고 → 답을 더합니다.** 프로젝트 최상위 폴더에 `memory_rooms.py`를 만듭니다. (아래는 실습 5에서 `get_history`를 `chatbot.py`로 옮긴 **최종 모양**입니다. 실습 4에서는 `from chatbot import ...` 줄에 `get_history`가 없고, 파일 안에 `get_history` 함수 정의가 있었습니다.)
+새 대화를 시작하는 방법은 두 가지입니다.
+
+1. **기록을 비운다:** `histories[session_id] = []`
+2. **새 방을 쓴다:** `/방3`처럼 아직 없는 방 이름으로 옮깁니다. (브랜치 25)
+
+이번에는 1번을 `/새대화` 명령으로 만듭니다. `/새대화`는 일반 방 이동(`/방이름`)보다 **먼저** 검사해야 합니다. 둘 다 `/`로 시작하기 때문입니다. 프로젝트 최상위 폴더에 `memory_new.py`를 만듭니다.
 
 ```python
-# 대화방 두 개로 기억이 분리되는 것 확인하기 (터미널 실습)
+# 새 대화: 현재 방의 기록 지우기 (터미널 실습)
 
 import tomllib
 import anthropic
@@ -195,7 +229,8 @@ histories = {}
 system_prompt = build_system_prompt(personas["간결한 도우미"])
 session_id = "방1"
 
-print("대화방 챗봇입니다. 방을 옮기려면 '/방이름', 끝내려면 '종료'를 입력하세요.")
+print("대화방 챗봇입니다.")
+print("명령: /새대화 (현재 방 기록 지우기), /방이름 (방 옮기기), 종료")
 
 while True:
     question = input(f"\n[{session_id}] 나: ").strip()
@@ -205,6 +240,12 @@ while True:
 
     if question == "":
         print("질문이 비어 있어요. 다시 입력해 주세요.")
+        continue
+
+    if question == "/새대화":
+        count = len(get_history(histories, session_id))
+        histories[session_id] = []
+        print(f"'{session_id}' 방의 기록을 지웠어요. (지운 메시지 {count}개)")
         continue
 
     if question.startswith("/"):
@@ -238,10 +279,10 @@ for room in histories:
 ```
 
 ```bash
-python memory_rooms.py
+python memory_new.py
 ```
 
-`안녕, 내 이름은 지민이야.` → `/방2` → `내 이름이 뭐라고 했지?` → `/방1` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
+`안녕, 내 이름은 지민이야.` → `내 이름이 뭐라고 했지?` → `/새대화` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
 
 예상 결과(답과 Token은 실행마다 다릅니다):
 
@@ -249,157 +290,259 @@ python memory_rooms.py
 [방1] 나: 안녕, 내 이름은 지민이야.
 Claude: (두 문장 이내의 인사)
 
-[방1] 나: /방2
-'방2' 방으로 이동했어요. (쌓인 메시지 0개)
-
-[방2] 나: 내 이름이 뭐라고 했지?
-Claude: (이름을 모른다는 취지의 답)
-
-[방2] 나: /방1
-'방1' 방으로 이동했어요. (쌓인 메시지 2개)
-
 [방1] 나: 내 이름이 뭐라고 했지?
 Claude: (지민이라는 답)
 
+[방1] 나: /새대화
+'방1' 방의 기록을 지웠어요. (지운 메시지 4개)
+
+[방1] 나: 내 이름이 뭐라고 했지?
+Claude: (이름을 모른다는 취지의 답)
+
 대화방별 쌓인 메시지 개수:
-  방1: 4개
-  방2: 2개
+  방1: 2개
 ```
 
-- 같은 질문에 **방2는 모르고 방1은 안다**는 점이 핵심입니다. 기억은 방의 기록 전체를 매번 보내기 때문에 생기고, 방마다 기록이 따로이기 때문에 분리됩니다.
-- `question[1:]`은 `"/방2"`에서 `/`를 뺀 `"방2"`입니다.
+같은 방, 같은 질문인데 `/새대화` 전에는 이름을 알고 **후에는 모릅니다.** 기억이 우리가 보내는 기록에 달려 있기 때문입니다.
 
-### 실습 5. 보관함 함수를 두뇌 파일로 옮기기
+### 실습 5. 두뇌 파일에 `limit_messages` 추가
 
-같은 함수가 여러 파일에 있으면 고칠 때 모두 고쳐야 하므로, `chatbot.py` **맨 끝**에 한 번만 추가하고 `import`로 가져옵니다. 기존 코드는 건드리지 않습니다.
+`chatbot.py`의 **맨 끝**에 아래 코드를 추가합니다. 기존 코드는 건드리지 않습니다.
 
 ```python
-def get_history(histories, session_id):
-    if session_id not in histories:
-        histories[session_id] = []
-    return histories[session_id]
+def limit_messages(messages, max_pairs):
+    if max_pairs is None:
+        return messages
+
+    keep = max_pairs * 2 + 1
+
+    if len(messages) <= keep:
+        return messages
+
+    return messages[-keep:]
 ```
 
-그리고 `memory_rooms.py`의 `from chatbot import ...` 줄에 `get_history`를 추가하고, 파일 안의 같은 함수 정의는 지웁니다. (위 실습 4의 최종 코드가 그 모양입니다.)
+- `max_pairs`가 `None`이면 제한 없이 그대로 돌려주고, 기록이 남길 개수보다 짧으면 자르지 않습니다.
+- 이 함수는 **보낼 목록만** 돌려주고 원래 기록은 건드리지 않습니다.
+- 같은 로직을 질문 8번 동안 돌려서 보낼 메시지 수가 `1, 3, 5, 5, 5, 5, 5, 5`로 나오고 항상 `user`로 시작하는 것을 확인했습니다.
+
+프로젝트 최상위 폴더에 `memory_limit_chat.py`를 만들어 실제 호출로 확인합니다. 실습 2의 질문에 두 개(`클래스`, `모듈`)를 더해 8개를 보냅니다.
+
+```python
+# 기록 제한을 적용한 대화: 입력 Token이 늘지 않는 것 확인 (터미널 실습)
+
+import tomllib
+import anthropic
+from langchain_anthropic import ChatAnthropic
+from chatbot import add_message, ask_chain, calculate_cost, limit_messages, personas, build_system_prompt
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+
+system_prompt = build_system_prompt(personas["간결한 도우미"])
+
+questions = [
+    "파이썬 리스트가 뭐야?",
+    "딕셔너리는 뭐야?",
+    "튜플은 뭐야?",
+    "집합(set)은 뭐야?",
+    "for문은 뭐야?",
+    "함수는 뭐야?",
+    "클래스는 뭐야?",
+    "모듈은 뭐야?",
+]
+
+max_pairs = 2
+messages = []
+total_input = 0
+total_cost = 0
+turn = 0
+
+print(f"최근 {max_pairs}쌍만 보냅니다.")
+print("번호 | 전체 기록 | 보낸 메시지 수 | 입력 Token")
+
+for question in questions:
+    turn = turn + 1
+    add_message(messages, "user", question)
+
+    to_send = limit_messages(messages, max_pairs)
+
+    try:
+        answer, in_tokens, out_tokens = ask_chain(llm, to_send, system_prompt)
+    except anthropic.APIError as e:
+        print("오류가 발생했어요:", e)
+        break
+
+    print(f"{turn} | {len(messages)} | {len(to_send)} | {in_tokens}")
+
+    add_message(messages, "assistant", answer)
+
+    total_input = total_input + in_tokens
+    total_cost = total_cost + calculate_cost(in_tokens, out_tokens)
+
+print(f"\n입력 Token 합계: {total_input}")
+print(f"누적 비용: ${total_cost:.8f}")
+print(f"화면(기록)에 남아 있는 메시지 수: {len(messages)}")
+```
 
 ```bash
-python -c "from chatbot import get_history; h = {}; get_history(h, 'a'); print(h)"
-python memory_rooms.py
+python memory_limit_chat.py
 ```
 
-두 번째 명령은 바로 `종료`를 입력합니다. API를 호출하지 않아서 비용이 들지 않습니다.
-
-예상 결과:
+예상 결과(숫자는 실행마다 다릅니다. 메시지 수 열은 같은 로직을 실행해 확인했고, 입력 Token은 예상입니다):
 
 ```text
-{'a': []}
+최근 2쌍만 보냅니다.
+번호 | 전체 기록 | 보낸 메시지 수 | 입력 Token
+1 | 1 | 1 | NNN
+2 | 3 | 3 | NNN
+3 | 5 | 5 | NNN
+4 | 7 | 5 | NNN
+5 | 9 | 5 | NNN
+6 | 11 | 5 | NNN
+7 | 13 | 5 | NNN
+8 | 15 | 5 | NNN
+
+입력 Token 합계: NNNN
+누적 비용: $0.0000NNNN
+화면(기록)에 남아 있는 메시지 수: 16
 ```
 
-```text
-대화방 챗봇입니다. 방을 옮기려면 '/방이름', 끝내려면 '종료'를 입력하세요.
+- 4번부터 보낸 메시지 수가 `5`에서 멈추고 **입력 Token도 더 이상 크게 늘지 않습니다.** (실습 2에서는 계속 늘었습니다.)
+- 기록(`messages`)에는 8쌍이 모두 남아 있어서 마지막 줄이 `16`입니다. 잘린 것은 보낼 목록뿐입니다.
 
-[방1] 나: 종료
+### 실습 6. 웹 화면에 연결: 기록 제한 설정
 
-대화방별 쌓인 메시지 개수:
+`streamlit_app.py`에서 **바뀌는 3곳**입니다. (이 파일의 나머지 부분은 브랜치 24와 같습니다.)
+
+**변경 1.** `from chatbot import ...` 줄의 이름 목록 끝에 `limit_messages`를 추가합니다.
+
+**변경 2.** 첫 번째 사이드바 블록에서 엔진 `selectbox` 바로 아래에 추가합니다. (`with st.sidebar:` 블록 안이므로 들여쓰기를 엔진 줄과 똑같이 맞춥니다.)
+
+```python
+    limit_on = st.checkbox("기록 제한 사용", value=True)
+
+    if limit_on:
+        max_pairs = st.slider("보낼 최근 대화 수 (질문·답 쌍)", 1, 10, 3)
+    else:
+        max_pairs = None
 ```
 
-### 직접 만든 방식과 최신 방식
+**변경 3.** 브랜치 24에서 만든 `if engine == "LangChain":` 블록 바로 위에 한 줄을 추가하고, 블록 안의 `st.session_state.messages`를 `to_send`로 바꿉니다. 들여쓰기는 원래 줄과 같게 맞춥니다.
 
-원래 계획은 LangChain의 `InMemoryChatMessageHistory`를 쓰는 것이었지만, 같은 환경(langchain-core 1.8.5)에서 실행해 보니 이 클래스는 **1.6.4부터 deprecated(사용 중단 예고)이고 2.0.0에서 제거될 예정**이라는 경고가 나와서 쓰지 않았습니다. 대신 원리를 직접 만들어 보았습니다.
+```python
+to_send = limit_messages(st.session_state.messages, max_pairs)
 
-LangChain의 [짧은 기억(short-term memory) 문서](https://docs.langchain.com/oss/python/langchain/short-term-memory)가 권하는 방식은 에이전트에 체크포인터와 `thread_id`를 주어 스레드마다 대화 기록을 따로 보존하는 것입니다. 우리가 만든 것과 이렇게 대응됩니다.
+if engine == "LangChain":
+    stream = ask_chain_stream(llm, to_send, system_prompt, usage=usage)
+else:
+    stream = ask_claude_stream(client, to_send, system_prompt, usage=usage)
 
-| 우리가 만든 것                | 최신 방식                                                                              | 설명                                                      |
-| ----------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `histories` 딕셔너리          | 체크포인터 (checkpointer)                                                              | 상태를 스레드별로 보존해서 나중에 이어 갈 수 있게 합니다. |
-| `session_id`                  | `thread_id`                                                                            | 같은 ID는 기록을 공유하고, 다른 ID는 분리됩니다.          |
-| `messages` 리스트             | 상태(state)의 `messages`                                                               | 대화 기록이 들어 있는 곳입니다.                           |
-| 매번 기록 전체를 직접 보냄    | 체크포인터가 자동으로 불러와서 보냄                                                    | 원리는 같습니다.                                          |
-| 프로그램을 끄면 기록이 사라짐 | 개발용 `InMemorySaver`도 같고, 운영에서는 DB 기반 저장소(`PostgresSaver` 등)를 씁니다. | 문서의 안내입니다.                                        |
+answer = st.write_stream(stream)
+```
 
-- 최신 방식은 `langchain`과 `langgraph` 패키지가 필요해서 **브랜치 40(LangGraph)** 에서 다룹니다. 최신 방식의 코드는 아직 직접 실행해 보지 않았습니다.
-- 기록을 DB에 저장하는 일은 **브랜치 27~29**, 기록이 너무 길어질 때 줄이는 일은 **브랜치 26**에서 합니다.
+- 이 시점의 기록 맨 마지막은 방금 한 질문(`user`)이라서, 자른 목록도 항상 `user`로 시작합니다.
+- 화면에 그려지는 대화(`for message in st.session_state.messages`)는 **자르지 않습니다.** 화면에는 전체 대화가 계속 보입니다.
+- 두 위젯은 `if prompt:`보다 먼저 만들어져야 합니다.
+- 작은 테스트 앱으로 체크 상태에서는 슬라이더 값(기본 `3`, 바꾸면 `5`)이, 체크를 끄면 `None`이 되는 것을 확인했습니다.
+
+```bash
+streamlit run streamlit_app.py
+```
+
+1. 사이드바에서 슬라이더를 `1`로 맞춥니다.
+2. `내 이름은 지민이야.` → `파이썬이 뭐야?` → `내 이름이 뭐라고 했지?`를 질문합니다. 마지막 답은 이름을 모른다는 취지여야 합니다.
+3. "기록 제한 사용" 체크를 끄고 다시 `내 이름이 뭐라고 했지?`를 질문합니다. 이번에는 지민이라고 답해야 합니다.
+4. 어느 경우에도 화면에는 대화가 처음부터 모두 보여야 합니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                            | 원인과 해결                                                                                                      |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `ImportError: cannot import name 'get_history'` | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                  |
-| `NameError: name 'get_history' is not defined`  | `memory_rooms.py`의 `from chatbot import ...` 줄에 `get_history`가 빠졌습니다.                                   |
-| 방1로 돌아와도 이름을 모름                      | `histories`를 `while` 안에서 `{}`로 다시 만들고 있습니다. `histories = {}`는 반복문 **밖**에서 한 번만 만듭니다. |
-| 방2에서도 이름을 앎                             | 방을 옮기지 않았거나(`/방2` 입력 확인), 방 이름을 `session_id`에 넣지 않았습니다.                                |
-| `KeyError`                                      | `histories["방1"]`처럼 직접 꺼냈는데 아직 없는 방입니다. `get_history`로 꺼내면 없을 때 새로 만들어 줍니다.      |
-| `/`만 입력했더니 안내가 나옴                    | 정상입니다. 방 이름이 비어 있으면 안내하고 이동하지 않습니다.                                                    |
-| 같은 질문인데 방1 기록이 두 번 쌓임             | 질문을 `add_message`로 더하는 줄이 두 번 실행되고 있지 않은지 확인합니다.                                        |
-| 인증·모델·한도 오류                             | 브랜치 15 오류표를 확인합니다.                                                                                   |
+| 증상                                               | 원인과 해결                                                                                                                                           |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ImportError: cannot import name 'limit_messages'` | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                                                       |
+| `NameError: name 'limit_messages' is not defined`  | `streamlit_app.py`(또는 실습 파일)의 `from chatbot import ...` 줄에 `limit_messages`를 넣지 않았습니다.                                               |
+| `NameError: name 'max_pairs' is not defined`       | 사이드바의 슬라이더 코드가 `if prompt:`보다 아래에 있거나 만들어지지 않았습니다.                                                                      |
+| 보낸 메시지 수가 계속 늘어남                       | `limit_messages` 결과를 `ask_...`에 넘기지 않고 원래 `messages`를 넘기고 있습니다. `to_send`를 넘겨야 합니다.                                         |
+| 슬라이더를 `1`로 해도 이름을 기억함                | 제한을 적용하기 전의 `st.session_state.messages`를 그대로 넘겼거나, 체크박스를 끄지 않았는데 체크 상태를 착각했습니다. 코드와 체크 상태를 확인합니다. |
+| 자른 뒤 화면의 대화도 줄어듦                       | 화면을 그리는 `for`문에 자른 목록을 쓰고 있습니다. 화면에는 원래 기록을 씁니다.                                                                       |
+| `/새대화`가 방 이동으로 처리됨                     | `question == "/새대화"` 검사가 `question.startswith("/")` 검사보다 **아래에** 있습니다. 순서를 바꿉니다.                                              |
+| `/새대화` 뒤에도 이름을 기억함                     | `histories[session_id] = []`가 아니라 다른 변수를 비우고 있습니다. 현재 방의 이름(`session_id`)으로 비웁니다.                                         |
+| 인증·모델·한도 오류                                | 브랜치 15 오류표를 확인합니다.                                                                                                                        |
 
 ### 확인 문제
 
-**문제 1.** Claude가 이전 대화를 "기억"하는 것처럼 보이는 이유는 무엇입니까?
+**문제 1.** 대화가 길어질수록 입력 Token과 비용이 커지는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Claude가 기억하는 것이 아니라, 우리가 이전 대화를 메시지 리스트로 모아 두었다가 **매번 다시 보내 주기 때문**입니다. 기록 없이 보내면 Claude는 앞의 내용을 모릅니다.
+Claude가 기억하는 것이 아니라 매 질문마다 이전 대화 전체를 다시 보내기 때문입니다. 기록이 길어지면 보내는 입력 Token이 매번 그만큼 늘어납니다.
 
 </details>
 
-**문제 2.** `session_id`를 쓰는 이유는 무엇입니까?
-
-<details>
-<summary>정답 보기</summary>
-
-대화방이 여러 개일 때 방마다 기록을 따로 보관하고 꺼내기 위해서입니다. 방 번호가 같으면 같은 기록을 이어 쓰고, 다르면 서로 섞이지 않습니다.
-
-</details>
-
-**문제 3.** `get_history`가 방 번호가 처음 나온 경우에 하는 일은 무엇입니까?
-
-<details>
-<summary>정답 보기</summary>
-
-`session_id not in histories`가 `True`이므로 그 방의 빈 리스트(`[]`)를 새로 만들어 `histories`에 넣고, 그 리스트를 돌려줍니다.
-
-</details>
-
-**문제 4.** 아래 코드의 결과는 무엇입니까?
+**문제 2.** 아래 코드의 결과는 무엇입니까?
 
 ```python
-"/방2"[1:]
+numbers = [1, 2, 3, 4, 5, 6, 7]
+print(numbers[-3:])
+print(numbers[:2])
 ```
 
 <details>
 <summary>정답 보기</summary>
 
-`"방2"`입니다. `[1:]`은 글자 1번 위치(`/`는 0번)부터 끝까지 잘라 냅니다.
+`[5, 6, 7]`과 `[1, 2]`입니다. `[-3:]`은 뒤에서 3개, `[:2]`는 앞에서 2개입니다.
 
 </details>
 
-**문제 5.** 같은 함수를 여러 파일에 각각 적지 않고 `chatbot.py`에 한 번만 두는 이유는 무엇입니까?
+**문제 3.** 남길 질문·답 쌍이 3개일 때, 방금 한 질문을 포함해 몇 개의 메시지를 남깁니까? 홀수 개로 남기는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-고칠 때 한 곳만 고치면 되기 때문입니다. 같은 함수가 여러 파일에 있으면 하나만 고치고 나머지를 빼먹는 실수가 생깁니다. 다른 파일에서는 `import`로 가져와 씁니다.
+`3 * 2 + 1 = 7`개입니다. 기록은 `user, assistant, ..., user` 순서로 쌓이고 마지막이 방금 한 질문이라, 홀수 개로 자르면 첫 메시지도 `user`가 되어 순서가 깔끔하게 유지됩니다.
 
 </details>
 
-**문제 6.** 이번 브랜치에서 만든 `histories`는 프로그램을 끄면 어떻게 되며, 어느 브랜치에서 해결합니까?
+**문제 4.** 기록을 제한하면 어떤 대가가 있습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-변수(메모리)에만 있으므로 프로그램을 끄면 모두 사라집니다. 기록을 DB에 저장해서 다시 불러오는 일은 브랜치 27~29에서 합니다.
+잘려 나간 앞부분의 내용은 Claude가 모르게 됩니다. 예를 들어 처음에 알려 준 이름이 최근 대화에서 밀려나면 이름을 묻는 질문에 답하지 못합니다. 비용을 줄이는 대신 잊어버리는 것입니다.
+
+</details>
+
+**문제 5.** 기록을 제한해도 화면에는 전체 대화가 그대로 보이는 이유는 무엇입니까?
+
+<details>
+<summary>정답 보기</summary>
+
+`messages[-keep:]`처럼 자르면 새 리스트가 만들어지고 원래 기록은 그대로이기 때문입니다. 화면은 원래 기록으로 그리고, Claude에게는 잘린 새 리스트만 보냅니다.
+
+</details>
+
+**문제 6.** `/새대화`를 `question.startswith("/")` 검사보다 먼저 검사해야 하는 이유는 무엇입니까?
+
+<details>
+<summary>정답 보기</summary>
+
+`/새대화`도 `/`로 시작하기 때문입니다. `startswith("/")` 검사가 먼저 있으면 `/새대화`가 "새대화"라는 방 이름으로 옮기는 명령으로 처리되어 기록이 지워지지 않습니다.
 
 </details>
 
 ### 핵심 정리
 
-- Claude는 상태가 없습니다. "기억"은 이전 대화를 모아 두었다가 **매번 다시 보내는 것**입니다.
-- 대화방별 기록은 `{session_id: 메시지 리스트}` 딕셔너리(보관함)에 두고, `get_history`로 꺼냅니다. 처음 꺼내는 방은 빈 리스트로 만들어 줍니다.
-- 한 번의 대화는 **기록 꺼내기 → 질문 더하기 → 전체 보내기 → 답 더하기** 순서입니다.
-- 방마다 기록이 따로이므로 방2는 모르는 내용을 방1은 압니다.
-- 보관함 함수는 `chatbot.py`에 한 번만 두고 `import`로 가져옵니다.
-- 직접 만든 보관함은 LangChain 최신 방식의 체크포인터, `session_id`는 `thread_id`에 대응합니다. 최신 방식은 브랜치 40(LangGraph)에서 다룹니다.
-- 지금 보관함은 프로그램을 끄면 사라집니다. 기록 줄이기는 브랜치 26, DB 저장은 브랜치 27~29에서 합니다.
-- 다음 브랜치(26)에서는 기록 제한(너무 길어진 기록 줄이기)과 새 대화를 다룹니다.
+- 대화가 길어질수록 입력 Token과 비용이 늘어납니다. 기록 제한은 최근 대화만 보내서 이를 막습니다.
+- `리스트[-n:]`은 뒤에서 n개, `리스트[:n]`은 앞에서 n개를 새 리스트로 잘라 냅니다. 원래 리스트는 그대로입니다.
+- `limit_messages(messages, max_pairs)`는 `max_pairs * 2 + 1`개만 남기고, `max_pairs`가 `None`이면 제한 없이 그대로 돌려줍니다.
+- 기록을 제한하면 잘려 나간 내용은 Claude가 모르게 됩니다. 화면에는 전체 대화를 보여 주고, Claude에게 보낼 목록만 자릅니다.
+- 새 대화는 현재 방의 기록을 `histories[session_id] = []`로 비우는 것입니다. 기록이 비면 Claude는 이전 내용을 다시 모릅니다.
+- 웹 화면의 `st.checkbox`와 `st.slider`로 기록 제한을 직접 조절하고, 위젯은 `if prompt:`보다 먼저 만듭니다.
+- 지금 기록은 프로그램을 끄면 사라집니다. 다음 브랜치(27)에서 데이터베이스(DB)와 Supabase를 배우고, 브랜치 29에서 기록을 저장·조회합니다.

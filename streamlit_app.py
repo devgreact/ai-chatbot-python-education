@@ -1,7 +1,7 @@
 from langchain_anthropic import ChatAnthropic
 import anthropic
 import streamlit as st
-from chatbot import add_message, calculate_cost, ask_claude_stream, personas, build_system_prompt, ask_chain_stream
+from chatbot import add_message, calculate_cost, ask_claude_stream, personas, build_system_prompt, ask_chain_stream, limit_messages
 
 st.set_page_config(page_title="AI Chat Studio", page_icon="💬")
 
@@ -33,6 +33,12 @@ with st.sidebar:
     persona_name = st.selectbox("성격을 고르세요", list(personas))
     
     engine = st.selectbox("엔진", ["Anthropic SDK", "LangChain"])
+
+    limit_on = st.checkbox("기록 제한 사용", value=True)
+    if limit_on:
+        max_pairs = st.slider("보낼 최근 대화 수 (질문·답 쌍)", 1, 10, 3)
+    else:
+        max_pairs = None
 
     st.header("내 정보와 자료")
     user_name = st.text_input("내 이름 (선택)")
@@ -70,15 +76,13 @@ if prompt:
 
         try:
             with st.chat_message("assistant"):
-                # answer = st.write_stream(
-                #     ask_claude_stream(
-                #         client, st.session_state["messages"], system_prompt, usage=usage
-                #     )
-                # )
+                
+                to_send = limit_messages(st.session_state.messages, max_pairs)
+
                 if engine == "LangChain":
-                    stream = ask_chain_stream(llm, st.session_state.messages, system_prompt, usage=usage)
+                    stream = ask_chain_stream(llm, to_send, system_prompt, usage=usage)
                 else:
-                    stream = ask_claude_stream(client, st.session_state.messages, system_prompt, usage=usage)
+                    stream = ask_claude_stream(client, to_send, system_prompt, usage=usage)
 
                 answer = st.write_stream(stream)
 
