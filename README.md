@@ -1,94 +1,119 @@
-## 22. LangChain 시작
+## 23. PromptTemplate / OutputParser / LCEL
 
-> 브랜치: `22` / 학습 시간: 2.5시간
+> 브랜치: `23` / 학습 시간: 2.5시간
 
 ### 목표
 
-- LangChain의 Claude 연결 패키지(`langchain-anthropic`)를 설치하고 `ChatAnthropic`으로 Claude를 호출합니다.
-- LangChain의 응답(`AIMessage`)에서 답(`.text`)과 Token 정보(`usage_metadata`)를 꺼냅니다.
-- 메시지 종류(`SystemMessage`, `HumanMessage`, `AIMessage`)로 대화 기록을 만들어 보냅니다.
-- LangChain 호출의 오류도 기존 `except anthropic....`으로 처리되는 것을 확인합니다.
-- `anthropic` 직접 호출과 LangChain 호출이 **같은 호출의 다른 포장**임을 숫자로 비교합니다.
+- 빈칸이 있는 지시문 틀(`PromptTemplate`, `ChatPromptTemplate`)을 만들고 값을 채워 씁니다.
+- 응답에서 글만 꺼내 주는 부품(`StrOutputParser`)이 하는 일을 이해합니다.
+- 틀, 모델, 파서를 `|` 기호로 이어 붙여 하나의 **체인**(LCEL)으로 만들고 실행합니다.
+- 체인에 대화 기록(`MessagesPlaceholder`)과 규칙(`system`)을 넣어 이어서 대화합니다.
+- 파서를 붙이면 Token 정보가 사라지는 것을 확인하고, 비용 계산이 필요한 챗봇은 파서를 빼는 구성을 익힙니다.
 
 ### 핵심 개념
 
-| 개념                                                    | 설명                                                                                                                                                                   |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| LangChain                                               | 여러 AI 회사의 모델과 도구를 **같은 방식으로** 다루게 해 주는 도구 모음입니다.                                                                                         |
-| `langchain-anthropic`                                   | LangChain에서 Claude를 쓰기 위한 연결 패키지입니다. 설치하면 `anthropic`과 `langchain-core`(LangChain의 기본 부품)도 함께 설치됩니다.                                  |
-| `ChatAnthropic(model=..., api_key=..., max_tokens=...)` | 모델 이름과 설정을 한 번 정해 두는 객체입니다. 변수 이름은 흔히 `llm`을 씁니다.                                                                                        |
-| `llm.invoke(입력)`                                      | Claude를 한 번 호출합니다. 질문 글 하나, 또는 메시지 리스트를 넘깁니다.                                                                                                |
-| `AIMessage`                                             | `invoke`가 돌려주는 응답 객체입니다.                                                                                                                                   |
-| `response.text`                                         | 응답에서 **글(text) 블록만** 모아 한 글로 돌려줍니다. `content`는 생각 블록이 섞인 리스트일 수 있어 `content[0]`처럼 쓰지 않습니다.                                    |
-| `response.usage_metadata`                               | 입력·출력 Token 수가 담긴 딕셔너리입니다. (`input_tokens`, `output_tokens`, `total_tokens` 등)                                                                         |
-| `SystemMessage` / `HumanMessage` / `AIMessage`          | 각각 규칙, 사람의 말, AI의 말입니다. `anthropic`의 `system=`, `"user"`, `"assistant"`에 해당합니다.                                                                    |
-| `system`의 위치                                         | `anthropic`은 `system=`을 별도 인자로 받지만, LangChain은 메시지 리스트의 **맨 앞**에 `system` 메시지를 넣습니다.                                                      |
-| 딕셔너리 메시지                                         | `{"role": "user", "content": "..."}` 리스트도 `invoke`에 그대로 넘길 수 있어 기존 `messages`를 바꾸지 않고 쓸 수 있습니다.                                             |
-| LangChain의 오류                                        | `AnthropicAuthenticationError` 같은 이름이지만 `anthropic`의 오류(`AuthenticationError` 등)의 자식 종류라서 `except anthropic.AuthenticationError:`로 그대로 잡힙니다. |
-| `max_retries`                                           | 실패했을 때 자동으로 다시 시도하는 횟수입니다. 오류 실험에서는 `0`으로 둡니다.                                                                                         |
-| `type(값).__name__`                                     | 값의 종류(클래스) 이름을 글로 알려 줍니다. 예: `int`, `str`, `AIMessage`                                                                                               |
-| 끝 쉼표                                                 | 여러 줄로 쓴 인자 목록의 마지막 값 뒤에도 쉼표를 붙이는 습관입니다. 없어도 동작합니다.                                                                                 |
-| `리스트 + 리스트`                                       | 두 리스트를 이어 하나의 리스트로 만듭니다.                                                                                                                             |
-| `code 파일이름`                                         | VSCode 터미널에서 그 파일을 VSCode 편집 화면에 엽니다.                                                                                                                 |
+| 개념                          | 설명                                                                                                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PromptTemplate`              | 빈칸 `{이름}`이 있는 글의 틀입니다. `.format(이름=값)`으로 채웁니다.                                                                                                                   |
+| 빈칸 이름                     | `from_template("글")`이 글 속의 `{...}`를 찾아 `template.input_variables`에 담습니다.                                                                                                  |
+| 빈칸 누락                     | 값을 하나라도 빼먹으면 `KeyError`가 납니다.                                                                                                                                            |
+| `{{`, `}}`                    | 틀 안에서 `{`, `}`를 글자 그대로 쓰고 싶을 때 두 번 씁니다.                                                                                                                            |
+| `ChatPromptTemplate`          | `SystemMessage`, `HumanMessage` 등이 들어갈 자리를 틀로 만듭니다. `from_messages([("system", "글"), ("human", "글")])`                                                                 |
+| `ChatPromptValue`             | `ChatPromptTemplate`을 `.invoke(딕셔너리)`로 채운 결과(메시지 묶음)입니다.                                                                                                             |
+| `MessagesPlaceholder("이름")` | 몇 개가 될지 모르는 메시지 묶음(대화 기록)이 들어올 빈칸입니다.                                                                                                                        |
+| `StrOutputParser`             | `AIMessage`에서 글(text) 블록만 모아 글(`str`)로 돌려줍니다.                                                                                                                           |
+| `.invoke(입력)`               | 틀, 모델, 파서, 체인 모두 같은 방식으로 실행합니다. 틀과 체인에는 **딕셔너리**로 빈칸 값을 넘깁니다.                                                                                   |
+| `\|` (LCEL)                   | 앞 부품의 출력을 뒤 부품의 입력으로 넘기며 이어 붙입니다. `chain = prompt \| llm \| parser`. 이렇게 `\|`로 부품을 이어 쓰는 방식을 LCEL(LangChain Expression Language)이라고 부릅니다. |
+| `RunnableSequence`            | `\|`로 이어 붙인 결과(체인)의 종류 이름입니다. 차례로 실행되는 부품들의 묶음입니다.                                                                                                    |
+| 체인 재사용                   | 체인을 한 번 만들어 두고 입력 딕셔너리만 바꿔 여러 번 실행합니다.                                                                                                                      |
+| 파서와 Token                  | 파서를 붙이면 `usage_metadata`가 버려집니다. 비용이 필요하면 `prompt \| llm`으로 두고 `.text`와 `.usage_metadata`를 직접 꺼냅니다.                                                     |
+| `isinstance(값, str)`         | 값이 `str`(글) 종류인지 `True`/`False`로 알려 줍니다.                                                                                                                                  |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 22
+git switch -c 23
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 21
+On branch 22
 nothing to commit, working tree clean
-Switched to a new branch '22'
+Switched to a new branch '23'
   01
   ...
-  21
-* 22
+  22
+* 23
   main
 ```
 
-### 실습 2. LangChain 설치
+### 실습 2. PromptTemplate: 빈칸이 있는 지시문 틀
 
-가상환경이 켜진 상태(프롬프트에 `(.venv)`)에서 설치합니다. 공식 문서에 따르면 LangChain의 Anthropic 연동은 `langchain-anthropic` 패키지에 들어 있고 `pip install -U langchain-anthropic`으로 설치합니다.
-
-```bash
-pip install langchain-anthropic
-pip list | grep -iE "langchain|anthropic"
-```
-
-실행 결과(직접 설치한 환경, 버전은 시기에 따라 다릅니다):
-
-```text
-anthropic                 2.15.0
-langchain-anthropic       1.7.13
-langchain-core            1.8.5
-langchain-protocol        0.0.22
-```
-
-`requirements.txt` 전체를 아래 내용으로 바꿉니다. 브랜치 24의 배포(Streamlit Community Cloud)에서 이 파일을 보고 필요한 패키지를 설치합니다.
-
-```text
-streamlit
-anthropic
-langchain-anthropic
-```
-
-출처: [LangChain Anthropic 연동 문서](https://python.langchain.com/docs/integrations/chat/anthropic)
-
-### 실습 3. LangChain으로 Claude 첫 호출
-
-프로젝트 최상위 폴더에 `langchain_hello.py`를 만듭니다.
+프로젝트 최상위 폴더에 `prompt_template.py`를 만듭니다. Claude를 호출하지 않으므로 비용이 들지 않습니다.
 
 ```python
-# LangChain으로 Claude 첫 호출 (터미널 실습)
+# PromptTemplate 연습 (Claude 호출 없이 틀만 확인)
+
+from langchain_core.prompts import PromptTemplate
+
+template = PromptTemplate.from_template(
+    "{topic}에 대해 초등학생도 이해할 수 있게 {count}문장으로 설명해 줘."
+)
+
+print("틀의 종류:", type(template).__name__)
+print("빈칸 이름:", template.input_variables)
+
+text1 = template.format(topic="파이썬 리스트", count=2)
+text2 = template.format(topic="딕셔너리", count=3)
+
+print("\n[채운 결과 1]")
+print(text1)
+print("\n[채운 결과 2]")
+print(text2)
+```
+
+```bash
+python prompt_template.py
+```
+
+실행 결과(같은 코드를 실행해 확인한 출력):
+
+```text
+틀의 종류: PromptTemplate
+빈칸 이름: ['count', 'topic']
+
+[채운 결과 1]
+파이썬 리스트에 대해 초등학생도 이해할 수 있게 2문장으로 설명해 줘.
+
+[채운 결과 2]
+딕셔너리에 대해 초등학생도 이해할 수 있게 3문장으로 설명해 줘.
+```
+
+- 틀 하나로 값만 바꿔 서로 다른 지시문을 만들었습니다.
+- `빈칸 이름`의 순서는 글에 나온 순서와 다를 수 있습니다.
+- `.format(...)`에서 빈칸 값을 빼먹으면 `KeyError: 'count'`처럼 빠진 이름이 나옵니다.
+- 틀 안에서 `{`, `}`를 글자 그대로 쓰려면 `{{`, `}}`로 씁니다. 예: `'JSON 예: {{"name": "{name}"}}'` → `JSON 예: {"name": "지민"}`
+
+### 실습 3. 틀 → 모델 → 파서, 세 단계를 하나씩
+
+프로젝트 최상위 폴더에 `lc_stages.py`를 만듭니다. 체인(`|`)을 쓰기 전에 세 부품을 직접 하나씩 부르며 각 단계의 입력과 출력을 봅니다.
+
+| 부품                    | 하는 일                            | 받는 것 → 돌려주는 것                 |
+| ----------------------- | ---------------------------------- | ------------------------------------- |
+| `ChatPromptTemplate`    | 빈칸을 채워 메시지 묶음을 만듭니다 | 딕셔너리(빈칸 값) → `ChatPromptValue` |
+| `llm` (`ChatAnthropic`) | Claude를 호출합니다                | 메시지 묶음 → `AIMessage`             |
+| `StrOutputParser`       | 응답에서 글만 꺼냅니다             | `AIMessage` → 글(`str`)               |
+
+```python
+# 틀 → 모델 → 파서, 세 단계를 하나씩 실행해 보기 (터미널 실습)
 
 import tomllib
 from langchain_anthropic import ChatAnthropic
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
@@ -99,65 +124,57 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 
-response = llm.invoke("안녕! 한 문장으로 인사해 줘.")
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "당신은 {role}입니다. 모든 답은 {count}문장으로 합니다."),
+    ("human", "{question}"),
+])
+parser = StrOutputParser()
 
-print("답변:", response.text)
-print("응답 종류:", type(response).__name__)
-print("Token 정보:", response.usage_metadata)
+inputs = {"role": "파이썬 선생님", "count": 2, "question": "리스트가 뭐야?"}
+
+prompt_value = prompt.invoke(inputs)
+print("1단계 (틀) 결과 종류:", type(prompt_value).__name__)
+for message in prompt_value.to_messages():
+    print("  ", type(message).__name__, ":", message.content)
+
+response = llm.invoke(prompt_value)
+print("\n2단계 (모델) 결과 종류:", type(response).__name__)
+
+answer = parser.invoke(response)
+print("\n3단계 (파서) 결과가 글(str)인가?", isinstance(answer, str))
+print("답변:", answer)
 ```
 
 ```bash
-python langchain_hello.py
+python lc_stages.py
 ```
 
-예상 결과(답과 숫자는 실행마다 다릅니다):
+예상 결과(답은 실행마다 다릅니다):
 
 ```text
-답변: 안녕하세요! 만나서 반가워요.
-응답 종류: AIMessage
-Token 정보: {'input_tokens': NN, 'output_tokens': NN, 'total_tokens': NN, ...}
+1단계 (틀) 결과 종류: ChatPromptValue
+   SystemMessage : 당신은 파이썬 선생님입니다. 모든 답은 2문장으로 합니다.
+   HumanMessage : 리스트가 뭐야?
+
+2단계 (모델) 결과 종류: AIMessage
+
+3단계 (파서) 결과가 글(str)인가? True
+답변: (두 문장의 설명)
 ```
 
-| LangChain                                               | `anthropic`                                                                            |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `ChatAnthropic(model=..., api_key=..., max_tokens=...)` | `anthropic.Anthropic(api_key=...)` + `create(model=..., max_tokens=...)`에 들어가던 값 |
-| `llm.invoke("질문")`                                    | `client.messages.create(...)`                                                          |
-| 돌려주는 것: `AIMessage`                                | 돌려주는 것: `Message`                                                                 |
+한 단계의 출력이 다음 단계의 입력이 되는 구조입니다. `StrOutputParser`는 브랜치 22의 `response.text`가 하던 일을 하는 부품입니다.
 
-### 질문과 답변
+### 실습 4. LCEL: `|`로 이어 붙인 체인
 
-**Q. `type(response).__name__`은 무엇입니까?**
-
-`type(값)`은 값의 종류(클래스)를 알려 주고, `.__name__`은 그 종류의 **이름만** 글로 꺼냅니다.
+실습 3에서 직접 하던 세 줄을 `|`로 이어 한 번의 호출로 줄입니다. 원래 파이썬에서 `|`는 다른 용도(비트 연산)로 쓰이는 기호인데, LangChain이 이 기호를 부품 연결에 쓰도록 만들어 두었습니다. 프로젝트 최상위 폴더에 `lc_chain.py`를 만듭니다.
 
 ```python
-print(type(3))
-print(type(3).__name__)
-print(type("글").__name__)
-print(type([1, 2]).__name__)
-print(type({"a": 1}).__name__)
-```
-
-```text
-<class 'int'>
-int
-str
-list
-dict
-```
-
-`response`는 숫자나 글이 아니라 LangChain이 만든 특별한 종류의 값입니다. `type(response)`만 출력하면 `<class 'langchain_core.messages.ai.AIMessage'>`처럼 길게 나오므로, `.__name__`으로 마지막 이름 `AIMessage`만 찍은 것입니다. 앞뒤 밑줄 두 개(`__`)는 파이썬이 자체적으로 정해 둔 특별한 이름이라는 표시이며, 값이 어떤 종류인지 궁금할 때 `type(값).__name__`을 찍어 보면 됩니다.
-
-### 실습 4. 메시지 종류와 대화 기록
-
-프로젝트 최상위 폴더에 `langchain_messages.py`를 만듭니다. 대화 기록은 메시지 종류로 만들고, 규칙(`SystemMessage`)은 리스트 맨 앞에 넣습니다.
-
-```python
-# LangChain 메시지 종류와 대화 기록 (터미널 실습)
+# LCEL: 틀 | 모델 | 파서 를 이어 붙인 체인 (터미널 실습)
 
 import tomllib
 from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
@@ -168,166 +185,63 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 
-messages = [
-    SystemMessage(content="당신은 간결한 도우미입니다. 모든 답은 한 문장으로 합니다."),
-    HumanMessage(content="내 이름은 지민이야."),
-    AIMessage(content="안녕하세요, 지민 님!"),
-    HumanMessage(content="내 이름이 뭐라고 했지?"),
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "당신은 {role}입니다. 모든 답은 {count}문장으로 합니다."),
+    ("human", "{question}"),
+])
+parser = StrOutputParser()
+
+chain = prompt | llm | parser
+
+print("체인 종류:", type(chain).__name__)
+
+inputs_list = [
+    {"role": "파이썬 선생님", "count": 2, "question": "리스트가 뭐야?"},
+    {"role": "영어 선생님", "count": 1, "question": "library는 무슨 뜻이야?"},
 ]
 
-print("보낸 메시지 종류:", [type(message).__name__ for message in messages])
+for inputs in inputs_list:
+    answer = chain.invoke(inputs)
 
-response = llm.invoke(messages)
-
-print("답변:", response.text)
-print("입력 Token:", response.usage_metadata["input_tokens"])
-print("출력 Token:", response.usage_metadata["output_tokens"])
+    print("\n----------------------------------------")
+    print("입력:", inputs)
+    print("답변:", answer)
 ```
 
 ```bash
-python langchain_messages.py
+python lc_chain.py
 ```
 
-예상 결과(답과 숫자는 실행마다 다릅니다):
+예상 결과(답은 실행마다 다릅니다):
 
 ```text
-보낸 메시지 종류: ['SystemMessage', 'HumanMessage', 'AIMessage', 'HumanMessage']
-답변: 지민이라고 하셨어요.
-입력 Token: NN
-출력 Token: NN
+체인 종류: RunnableSequence
+
+----------------------------------------
+입력: {'role': '파이썬 선생님', 'count': 2, 'question': '리스트가 뭐야?'}
+답변: (두 문장의 설명)
+
+----------------------------------------
+입력: {'role': '영어 선생님', 'count': 1, 'question': 'library는 무슨 뜻이야?'}
+답변: (한 문장의 답)
 ```
 
-| `anthropic`의 `role` | LangChain 메시지 | 역할        |
-| -------------------- | ---------------- | ----------- |
-| `system=`(별도 인자) | `SystemMessage`  | 역할과 규칙 |
-| `"user"`             | `HumanMessage`   | 사람의 말   |
-| `"assistant"`        | `AIMessage`      | AI의 말     |
+- `chain`은 하나의 새 부품이 되어 부품과 똑같이 `.invoke(입력)`으로 실행합니다. 입력은 맨 앞 부품(틀)이 받는 빈칸 값 딕셔너리입니다.
+- 같은 체인에 입력만 바꿔 여러 번 재사용할 수 있습니다.
 
-지난 대화를 함께 보냈으므로 Claude가 이름을 맞힙니다. 기억하는 것은 Claude가 아니라 우리가 보낸 기록입니다. (브랜치 16)
+### 실습 5. 체인에 대화 기록 넣기
 
-### 질문과 답변 (이어서)
-
-**Q. 터미널에서 `touch langchain_messages.py`로 만든 파일을 VSCode 편집 화면에 띄우는 명령어가 있습니까?**
-
-VSCode 터미널(Git Bash)에서 `code 파일이름`을 씁니다.
-
-```bash
-code langchain_messages.py
-```
-
-- 파일이 없으면 빈 파일로 새로 열립니다. (저장 전까지는 디스크에 생기지 않을 수 있습니다.)
-- 폴더 전체를 열 때는 `code .`입니다. (`.`은 현재 폴더)
-- `code: command not found`가 나오면 `code` 명령이 등록되지 않은 것입니다. 이때는 VSCode 왼쪽 탐색기에서 파일 이름을 클릭하거나, `Ctrl+P`를 눌러 파일 이름 일부를 입력해 엽니다.
-
-**Q. `ChatAnthropic(model=..., api_key=..., max_tokens=1000,)`에서 마지막 `1000,` 뒤에 쉼표를 넣는 이유는 무엇입니까?**
-
-쉼표는 인자들을 구분하는 표시이고, 마지막 값 뒤의 쉼표(끝 쉼표, trailing comma)는 **없어도 동작합니다.** 여러 줄로 쓸 때 습관처럼 붙이는 이유는 두 가지입니다.
-
-| 이유                             | 설명                                                                                                         |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| 줄을 추가할 때 실수가 줄어듭니다 | 쉼표가 없으면 새 줄을 추가할 때 앞 줄 끝에 쉼표 붙이는 것을 깜빡하면 `SyntaxError`가 납니다.                 |
-| 변경 기록이 깔끔합니다           | Git으로 보면 줄을 추가했을 때 새 줄만 바뀐 것으로 나옵니다. 쉼표가 없으면 앞 줄도 같이 바뀐 것으로 나옵니다. |
-
-한 줄로 쓸 때는 보통 붙이지 않습니다. `ChatAnthropic(model="claude-haiku-5-5", max_tokens=1000)`
-
-**Q. 메시지 리스트에 `AIMessage(content="안녕하세요, 지민 님!")`을 쓴 이유는 무엇입니까?**
-
-`AIMessage`는 Claude(AI)가 **이전에 했던 말**을 대화 기록에 넣는 메시지입니다. Claude는 지난 대화를 기억하지 못하므로(브랜치 16), 지난 질문과 지난 답을 함께 보내야 이어서 답할 수 있습니다.
-
-| 순서 | 메시지                                   | 의미               |
-| ---- | ---------------------------------------- | ------------------ |
-| 1    | `SystemMessage`                          | 규칙               |
-| 2    | `HumanMessage("내 이름은 지민이야.")`    | 사람이 이름을 말함 |
-| 3    | `AIMessage("안녕하세요, 지민 님!")`      | AI가 이에 대답함   |
-| 4    | `HumanMessage("내 이름이 뭐라고 했지?")` | 사람이 다시 물음   |
-
-3번을 빼면 `HumanMessage`가 연달아 두 번 오게 되어, AI는 한 번도 대답하지 않은 실제 대화와 다른 모양의 기록이 됩니다. 이 실습에서는 연습을 위해 AI의 답을 임의로 적었고, Claude는 그것을 자기가 했던 말로 받아들입니다. 진짜 챗봇에서는 이 자리에 Claude가 실제로 한 답을 저장해서 넣습니다. (`add_message(messages, "assistant", answer)`)
-
-### 실습 5. LangChain 호출의 오류 처리
-
-LangChain이 내보내는 오류는 `AnthropicAuthenticationError`, `AnthropicModelNotFoundError`처럼 LangChain 쪽 이름이 붙어 있지만, 모두 `anthropic`의 오류(`AuthenticationError`, `NotFoundError`, `BadRequestError`, `APIConnectionError` 등)의 **자식 종류**입니다. 그래서 브랜치 15~21의 `except anthropic.AuthenticationError:` 같은 코드를 그대로 쓸 수 있습니다. `max_retries=0`은 이번 실험에서 자동 재시도를 끄는 설정입니다. 프로젝트 최상위 폴더에 `langchain_errors.py`를 만듭니다. (`"wrong-key"`는 일부러 틀리게 쓴 글이며 진짜 키가 아닙니다.)
+대화 기록은 몇 개가 될지 모르므로 틀에 `MessagesPlaceholder`(메시지 묶음이 들어올 자리)를 둡니다. 규칙(`system`)도 `("system", "{system_prompt}")`처럼 빈칸으로 두면 성격이 바뀌어도 같은 체인을 쓸 수 있습니다. `history`에는 지금까지 쓰던 `{"role": ..., "content": ...}` 딕셔너리 리스트를 그대로 넘깁니다. (딕셔너리 리스트가 메시지로 바뀌어 들어가고, 값 안에 `{`, `}`가 있어도 틀의 빈칸으로 오해하지 않고 글 그대로 들어가는 것을 확인했습니다.) 프로젝트 최상위 폴더에 `lc_history.py`를 만듭니다.
 
 ```python
-# LangChain 호출의 오류 처리 (터미널 실습)
+# 체인에 대화 기록 넣기 (터미널 실습)
 
 import tomllib
 import anthropic
 from langchain_anthropic import ChatAnthropic
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-real_key = secrets["ANTHROPIC_API_KEY"]
-
-
-def try_call(label, model, api_key):
-    llm = ChatAnthropic(
-        model=model,
-        api_key=api_key,
-        max_tokens=100,
-        max_retries=0,
-    )
-
-    try:
-        response = llm.invoke("안녕! 한 문장으로 인사해 줘.")
-        print(f"[{label}] 성공: {response.text}")
-    except anthropic.AuthenticationError:
-        print(f"[{label}] 키가 올바르지 않아요.")
-    except anthropic.NotFoundError:
-        print(f"[{label}] 모델 이름을 찾을 수 없어요.")
-    except anthropic.BadRequestError as e:
-        print(f"[{label}] 요청이 잘못되었거나 사용 한도에 도달했어요. ({e.message})")
-    except anthropic.APIConnectionError:
-        print(f"[{label}] 서버에 연결하지 못했어요.")
-    except anthropic.APIStatusError as e:
-        print(f"[{label}] API 오류가 발생했어요. 상태 코드: {e.status_code}")
-
-
-try_call("정상", "claude-haiku-5-5", real_key)
-try_call("모델 이름 오류", "claude-haiku-5-5-x", real_key)
-try_call("키 오류", "claude-haiku-5-5", "wrong-key")
-```
-
-```bash
-python langchain_errors.py
-```
-
-예상 결과(정상 답은 실행마다 다릅니다):
-
-```text
-[정상] 성공: 안녕하세요! 만나서 반가워요.
-[모델 이름 오류] 모델 이름을 찾을 수 없어요.
-[키 오류] 키가 올바르지 않아요.
-```
-
-세 번 중 두 번이 오류인데도 프로그램이 죽지 않고, 오류 종류마다 다른 안내 문구가 나옵니다.
-
-### 실습 6. 두뇌 파일에 `ask_langchain` 추가
-
-`chatbot.py`의 맨 끝에 아래 함수를 추가합니다. 기존 코드는 건드리지 않습니다. 브랜치 15~17의 `ask_claude`와 같은 모양으로 **(답, 입력 Token, 출력 Token)** 세 값을 돌려줍니다. LangChain은 `system`을 별도 인자로 받지 않으므로 `system_prompt`가 있으면 메시지 리스트 맨 앞에 `system` 메시지를 붙입니다.
-
-```python
-def ask_langchain(llm, messages, system_prompt=""):
-    if system_prompt == "":
-        full_messages = messages
-    else:
-        full_messages = [{"role": "system", "content": system_prompt}] + messages
-
-    response = llm.invoke(full_messages)
-
-    usage = response.usage_metadata
-    return response.text, usage["input_tokens"], usage["output_tokens"]
-```
-
-프로젝트 최상위 폴더에 `langchain_chat.py`를 만듭니다.
-
-```python
-# LangChain으로 Claude와 이어서 대화하기 + 비용 (터미널 실습)
-
-import tomllib
-import anthropic
-from langchain_anthropic import ChatAnthropic
-from chatbot import add_message, ask_langchain, calculate_cost
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.output_parsers import StrOutputParser
+from chatbot import add_message
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
@@ -338,12 +252,17 @@ llm = ChatAnthropic(
     max_tokens=1000,
 )
 
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "{system_prompt}"),
+    MessagesPlaceholder("history"),
+])
+
+chain = prompt | llm | StrOutputParser()
+
 system_prompt = "당신은 간결한 도우미입니다. 모든 답은 두 문장 이내로 합니다."
-
 messages = []
-total_cost = 0
 
-print("LangChain 챗봇입니다. 끝내려면 '종료'를 입력하세요.")
+print("체인 챗봇입니다. 끝내려면 '종료'를 입력하세요.")
 
 while True:
     question = input("\n나: ").strip()
@@ -358,7 +277,183 @@ while True:
     add_message(messages, "user", question)
 
     try:
-        answer, in_tokens, out_tokens = ask_langchain(llm, messages, system_prompt)
+        answer = chain.invoke({"system_prompt": system_prompt, "history": messages})
+    except anthropic.APIError as e:
+        messages.pop()
+        print("오류가 발생했어요. 방금 질문은 취소됩니다.")
+        print("자세한 내용:", e)
+        continue
+
+    add_message(messages, "assistant", answer)
+    print("Claude:", answer)
+
+print(f"\n대화를 마칩니다. 쌓인 메시지 개수: {len(messages)}")
+```
+
+```bash
+python lc_history.py
+```
+
+`안녕, 내 이름은 지민이야.` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
+
+예상 결과(답은 실행마다 다릅니다):
+
+```text
+체인 챗봇입니다. 끝내려면 '종료'를 입력하세요.
+
+나: 안녕, 내 이름은 지민이야.
+Claude: (두 문장 이내의 인사)
+
+나: 내 이름이 뭐라고 했지?
+Claude: (지민이라는 답)
+
+나: 종료
+
+대화를 마칩니다. 쌓인 메시지 개수: 4
+```
+
+이 체인은 끝이 `StrOutputParser`라서 글만 돌려주고 입력·출력 Token 정보는 사라집니다. (실습 6)
+
+### 실습 6. 파서를 붙이면 Token 정보가 사라진다
+
+프로젝트 최상위 폴더에 `lc_usage.py`를 만듭니다.
+
+```python
+# 파서를 붙이면 Token 정보가 사라지는 것 확인 (터미널 실습)
+
+import tomllib
+from langchain_anthropic import ChatAnthropic
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from chatbot import calculate_cost
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "당신은 간결한 도우미입니다. 모든 답은 한 문장으로 합니다."),
+    ("human", "{question}"),
+])
+
+chain_with_parser = prompt | llm | StrOutputParser()
+chain_without_parser = prompt | llm
+
+inputs = {"question": "파이썬 리스트가 뭔지 설명해 줘."}
+
+result1 = chain_with_parser.invoke(inputs)
+print("[파서가 있는 체인]")
+print("돌려준 값이 글(str)인가?", isinstance(result1, str))
+print("답변:", result1)
+
+result2 = chain_without_parser.invoke(inputs)
+print("\n[파서가 없는 체인]")
+print("돌려준 값의 종류:", type(result2).__name__)
+print("답변:", result2.text)
+
+usage = result2.usage_metadata
+in_tokens = usage["input_tokens"]
+out_tokens = usage["output_tokens"]
+print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token, 비용 ${calculate_cost(in_tokens, out_tokens):.8f}")
+```
+
+```bash
+python lc_usage.py
+```
+
+예상 결과(답과 숫자는 실행마다 다릅니다):
+
+```text
+[파서가 있는 체인]
+돌려준 값이 글(str)인가? True
+답변: (한 문장의 설명)
+
+[파서가 없는 체인]
+돌려준 값의 종류: AIMessage
+답변: (한 문장의 설명)
+입력 NN Token, 출력 NN Token, 비용 $0.0000NNNN
+```
+
+| 체인                                 | 마지막에 돌려주는 값 | 답      | Token 정보               |
+| ------------------------------------ | -------------------- | ------- | ------------------------ |
+| `prompt \| llm \| StrOutputParser()` | 글(`str`)            | 바로 글 | 없음                     |
+| `prompt \| llm`                      | `AIMessage`          | `.text` | `.usage_metadata`에 있음 |
+
+챗봇은 비용을 보여 주어야 하므로 파서를 빼고 `.text`와 `.usage_metadata`를 직접 꺼내 씁니다. 파서는 글만 필요할 때 쓰는 부품이고, 부품을 붙이고 떼는 것이 체인의 장점입니다.
+
+### 실습 7. 두뇌 파일에 `ask_chain` 추가
+
+`chatbot.py` **맨 위 import 줄들이 있는 곳**에 아래 한 줄을 추가합니다. 기존 줄은 지우지 않습니다.
+
+```python
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+```
+
+`chatbot.py`의 **맨 끝**에 아래 코드를 추가합니다. 기존 코드는 건드리지 않습니다. 틀(`chat_prompt`)은 함수 밖에 한 번만 만들어 두고, `ask_chain`은 브랜치 22의 `ask_langchain`과 같은 모양으로 **(답, 입력 Token, 출력 Token)** 세 값을 돌려줍니다. `system_prompt`가 비어 있으면 빈 `system`을 보내지 않으려고 짧은 기본 문구를 넣습니다.
+
+```python
+chat_prompt = ChatPromptTemplate.from_messages([
+    ("system", "{system_prompt}"),
+    MessagesPlaceholder("history"),
+])
+
+
+def ask_chain(llm, messages, system_prompt=""):
+    if system_prompt == "":
+        system_prompt = "당신은 도움이 되는 도우미입니다."
+
+    chain = chat_prompt | llm
+    response = chain.invoke({"system_prompt": system_prompt, "history": messages})
+
+    usage = response.usage_metadata
+    return response.text, usage["input_tokens"], usage["output_tokens"]
+```
+
+프로젝트 최상위 폴더에 `lc_chat.py`를 만듭니다.
+
+```python
+# 체인으로 Claude와 이어서 대화하기 + 비용 (터미널 실습)
+
+import tomllib
+import anthropic
+from langchain_anthropic import ChatAnthropic
+from chatbot import add_message, ask_chain, calculate_cost, personas, build_system_prompt
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+
+system_prompt = build_system_prompt(personas["간결한 도우미"])
+
+messages = []
+total_cost = 0
+
+print("체인 챗봇입니다. 끝내려면 '종료'를 입력하세요.")
+
+while True:
+    question = input("\n나: ").strip()
+
+    if question == "종료":
+        break
+
+    if question == "":
+        print("질문이 비어 있어요. 다시 입력해 주세요.")
+        continue
+
+    add_message(messages, "user", question)
+
+    try:
+        answer, in_tokens, out_tokens = ask_chain(llm, messages, system_prompt)
     except anthropic.APIError as e:
         messages.pop()
         print("오류가 발생했어요. 방금 질문은 취소됩니다.")
@@ -378,7 +473,7 @@ print(f"\n대화를 마칩니다. 쌓인 메시지 개수: {len(messages)}")
 ```
 
 ```bash
-python langchain_chat.py
+python lc_chat.py
 ```
 
 `안녕, 내 이름은 지민이야.` → `내 이름이 뭐라고 했지?` → `종료` 순서로 입력합니다.
@@ -386,11 +481,11 @@ python langchain_chat.py
 예상 결과(답과 숫자는 실행마다 다릅니다):
 
 ```text
-LangChain 챗봇입니다. 끝내려면 '종료'를 입력하세요.
+체인 챗봇입니다. 끝내려면 '종료'를 입력하세요.
 
 나: 안녕, 내 이름은 지민이야.
 Claude: (두 문장 이내의 인사)
-이번 호출: 입력 NN Token, 출력 NN Token, 비용 $0.0000NNNN
+이번 호출: 입력 NNN Token, 출력 NN Token, 비용 $0.0000NNNN
 누적 비용: $0.0000NNNN
 
 나: 내 이름이 뭐라고 했지?
@@ -403,159 +498,87 @@ Claude: (지민이라는 답)
 대화를 마칩니다. 쌓인 메시지 개수: 4
 ```
 
-`messages`는 지금까지 쓰던 `{"role": ..., "content": ...}` 딕셔너리 리스트를 그대로 씁니다. `ask_langchain`은 웹 화면에 아직 연결하지 않았습니다. 지금 웹 챗봇은 스트리밍(글자가 흘러나옴)으로 동작하고 이 함수는 답을 한 번에 받는 방식이라, 웹 연결은 **브랜치 24(LangChain stream)** 에서 스트리밍과 함께 합니다.
-
-### 실습 7. anthropic 직접 호출과 LangChain 호출 비교
-
-프로젝트 최상위 폴더에 `langchain_compare.py`를 만듭니다. 같은 모델, 같은 규칙, 같은 질문으로 `ask_claude`(`anthropic`)와 `ask_langchain`(LangChain)을 한 번씩 부릅니다.
-
-```python
-# anthropic 호출과 LangChain 호출 비교 (터미널 실습)
-
-import tomllib
-import anthropic
-from langchain_anthropic import ChatAnthropic
-from chatbot import add_message, ask_claude, ask_langchain, calculate_cost
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-api_key = secrets["ANTHROPIC_API_KEY"]
-
-client = anthropic.Anthropic(api_key=api_key)
-llm = ChatAnthropic(model="claude-haiku-5-5", api_key=api_key, max_tokens=1000)
-
-system_prompt = "당신은 간결한 도우미입니다. 모든 답은 한 문장으로 합니다."
-question = "파이썬 리스트가 뭔지 설명해 줘."
-
-messages = []
-add_message(messages, "user", question)
-
-answer1, in1, out1 = ask_claude(client, messages, system_prompt)
-answer2, in2, out2 = ask_langchain(llm, messages, system_prompt)
-
-print("질문:", question)
-
-print("\n[anthropic 직접 호출]")
-print("답변:", answer1)
-print(f"입력 {in1} Token, 출력 {out1} Token, 비용 ${calculate_cost(in1, out1):.8f}")
-
-print("\n[LangChain 호출]")
-print("답변:", answer2)
-print(f"입력 {in2} Token, 출력 {out2} Token, 비용 ${calculate_cost(in2, out2):.8f}")
-```
-
-```bash
-python langchain_compare.py
-```
-
-실행 결과(Token과 비용 줄만 옮겼습니다. 답 문장은 실행마다 다릅니다):
-
-```text
-입력 64 Token, 출력 90 Token, 비용 $0.00005140
-입력 64 Token, 출력 95 Token, 비용 $0.00005390
-```
-
-|            | anthropic 직접 호출 | LangChain 호출 |
-| ---------- | ------------------- | -------------- |
-| 입력 Token | 64                  | 64             |
-| 출력 Token | 90                  | 95             |
-| 비용       | `$0.00005140`       | `$0.00005390`  |
-
-- **입력 Token이 `64`로 정확히 같습니다.** LangChain이 보낸 `system`과 질문을 그대로 전달했다는 뜻입니다.
-- 출력이 `90`과 `95`로 다른 것은 두 방식의 차이가 아니라 Claude가 매번 새로 쓰는 답의 길이 차이입니다. 비용 차이(`$0.0000025`)도 그 5 Token 때문입니다. (`(64 × 0.10 + 90 × 0.50) ÷ 1,000,000 = $0.0000514`, `(64 × 0.10 + 95 × 0.50) ÷ 1,000,000 = $0.0000539`)
-- 한 문장 답인데 출력이 90 안팎인 것은 답을 쓰기 전에 생각하는 데 쓴 Token도 출력으로 청구되기 때문일 가능성이 큽니다. (브랜치 16)
-- LangChain은 `anthropic` 위에 얹은 **같은 호출의 다른 포장**입니다. LangChain의 진짜 장점은 브랜치 23(PromptTemplate, OutputParser, LCEL)에서 드러납니다.
-
-### 실습 8. 점검
-
-```bash
-grep -n "model=" chatbot.py langchain_chat.py langchain_compare.py langchain_hello.py langchain_messages.py
-cat requirements.txt
-python app.py
-streamlit run streamlit_app.py
-```
-
-- `model=` 줄이 모두 `model="claude-haiku-5-5",`로 끝나고 `modle`이나 `-x`가 없어야 합니다. (`langchain_errors.py`는 일부러 `-x`를 쓰므로 뺍니다.)
-- `requirements.txt`는 `streamlit`, `anthropic`, `langchain-anthropic` 세 줄입니다.
-- 터미널 챗봇(`app.py`)은 규칙표로 답하고, 웹 챗봇은 이번 브랜치에서 바뀌지 않았고 스트리밍으로 정상 동작해야 합니다.
+- 두 번째 질문에서 이름을 맞히고 입력 Token이 더 커집니다.
+- `build_system_prompt`로 만든 규칙(현재 시각 포함)이 들어가 있어 입력 Token이 이전 실습보다 조금 큽니다.
+- `ask_chain`은 웹 화면에 아직 연결하지 않았습니다. 지금 웹 챗봇은 스트리밍으로 동작하고 이 함수는 답을 한 번에 받는 방식이라, 웹 연결은 **브랜치 24(LangChain stream)** 에서 스트리밍과 함께 합니다.
 
 ### 자주 발생하는 오류
 
-| 증상                                                                                             | 원인과 해결                                                                                                                                                                    |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `UserWarning: modle is not default parameter` 와 `ValidationError ... model_name Field required` | `model=`을 `modle=`처럼 **오타**로 썼습니다. LangChain이 `modle`을 모르는 설정으로 보고 따로 보관한 뒤 필요한 `model`이 없다고 알립니다. 오류 맨 위의 경고 줄을 먼저 읽습니다. |
-| `ModuleNotFoundError: No module named 'langchain_anthropic'`                                     | 가상환경이 꺼져 있거나 설치하지 않았습니다. 프롬프트에 `(.venv)`가 있는지 확인하고 `pip install langchain-anthropic`을 실행합니다.                                             |
-| `ImportError: cannot import name 'ask_langchain'`                                                | `chatbot.py`에 함수를 추가하지 않았거나 저장하지 않았습니다.                                                                                                                   |
-| 답이 중간에서 끊기거나 비어 있음                                                                 | `max_tokens`가 작습니다. 생각에 쓰인 Token도 `max_tokens`에 포함됩니다. 값을 키웁니다.                                                                                         |
-| `TypeError: 'NoneType' object is not subscriptable` (`usage["..."]`)                             | `usage_metadata`가 비어 있습니다. 호출 방식을 확인합니다.                                                                                                                      |
-| 오류 실험이 오래 걸림                                                                            | 자동 재시도 때문입니다. `max_retries=0`을 넣습니다.                                                                                                                            |
-| `anthropic.APIError`에 안 잡히는 오류                                                            | 코드의 오타 같은 다른 종류의 오류일 수 있습니다. 오류 메시지의 종류 이름을 읽습니다.                                                                                           |
-| 인증·모델·한도 오류                                                                              | 브랜치 15 오류표를 확인합니다.                                                                                                                                                 |
+| 증상                                                    | 원인과 해결                                                                                               |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `KeyError: 'count'` (또는 다른 빈칸 이름)               | 틀의 빈칸 값을 빼먹었습니다. 틀의 `{...}`에 쓴 이름이 모두 입력 딕셔너리에 있어야 합니다.                 |
+| `KeyError`인데 이름이 엉뚱함(예: `'"name"'`)            | 틀 글 안의 `{`, `}`가 빈칸으로 해석되었습니다. 글자 그대로 쓰려면 `{{`, `}}`로 씁니다.                    |
+| `ImportError: cannot import name 'MessagesPlaceholder'` | import 줄의 철자가 다르거나 `langchain_core.prompts`가 아닌 곳에서 가져왔습니다.                          |
+| `NameError: name 'ChatPromptTemplate' is not defined`   | `chatbot.py` 위쪽에 import 줄을 추가하지 않았습니다.                                                      |
+| `TypeError: unsupported operand type(s) for \|`         | `\|`로 이은 부품 중 하나가 부품이 아닌 값(글 등)입니다. 이어 붙이는 대상이 틀, 모델, 파서인지 확인합니다. |
+| `invoke`에 글만 넘겼더니 오류                           | 틀과 체인에는 **딕셔너리**로 빈칸 값을 넘겨야 합니다. 예: `chain.invoke({"question": "..."})`             |
+| 체인 결과에서 `usage_metadata`가 없음                   | 체인 끝에 `StrOutputParser`가 있습니다. 비용이 필요하면 파서를 뺍니다.                                    |
+| 답이 중간에서 끊기거나 비어 있음                        | `max_tokens`가 작습니다. 생각에 쓰인 Token도 `max_tokens`에 포함됩니다.                                   |
+| `ModuleNotFoundError: No module named 'langchain_core'` | 가상환경이 꺼져 있습니다. 프롬프트에 `(.venv)`가 있는지 확인합니다.                                       |
+| 인증·모델·한도 오류                                     | 브랜치 15 오류표를 확인합니다.                                                                            |
 
 ### 확인 문제
 
-**문제 1.** `anthropic` 직접 호출의 `client.messages.create(...)`에 해당하는 LangChain 호출은 무엇입니까?
+**문제 1.** `PromptTemplate`을 쓰면 글을 `+`로 이어 붙일 때보다 무엇이 좋아집니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`llm.invoke(...)`입니다. `llm`은 `ChatAnthropic(model=..., api_key=..., max_tokens=...)`으로 만든 객체입니다.
+빈칸 `{이름}`이 있는 틀을 한 번 만들어 두고 값만 바꿔 여러 번 쓸 수 있습니다. 어떤 빈칸이 있는지 `input_variables`로 확인할 수 있고, 값을 빼먹으면 `KeyError`로 바로 알 수 있습니다.
 
 </details>
 
-**문제 2.** LangChain 응답에서 답을 `response.content[0]` 대신 `response.text`로 꺼내는 이유는 무엇입니까?
+**문제 2.** `chain = prompt | llm | parser`에서 `|`는 무엇을 뜻하며, `chain.invoke(...)`에는 무엇을 넘깁니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`content`는 생각 블록이 섞인 리스트일 수 있어서 첫 칸이 답이라고 가정하면 안 되기 때문입니다. `response.text`는 글(text) 블록만 모아 한 글로 돌려줍니다.
+`|`는 앞 부품의 출력을 뒤 부품의 입력으로 넘기며 이어 붙인다는 뜻입니다. `chain.invoke(...)`에는 맨 앞 부품(틀)이 받는 입력, 즉 빈칸 값 딕셔너리를 넘깁니다.
 
 </details>
 
-**문제 3.** `anthropic`의 `"user"`, `"assistant"`, `system=`은 LangChain에서 각각 무엇에 해당합니까?
+**문제 3.** `MessagesPlaceholder("history")`는 어떤 역할을 합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`"user"`는 `HumanMessage`, `"assistant"`는 `AIMessage`, `system=`은 `SystemMessage`입니다. LangChain에서는 `SystemMessage`를 별도 인자가 아니라 메시지 리스트의 맨 앞에 넣습니다.
+몇 개가 될지 모르는 대화 기록(메시지 묶음)이 들어올 빈칸입니다. 체인을 실행할 때 `{"history": messages}`로 넘기면 그 메시지들이 그 자리에 펼쳐져 들어갑니다.
 
 </details>
 
-**문제 4.** LangChain 호출에서 난 오류를 `except anthropic.AuthenticationError:`로 잡을 수 있는 이유는 무엇입니까?
+**문제 4.** `StrOutputParser`를 체인 끝에 붙이면 `usage_metadata`(Token 정보)는 어떻게 됩니까?
 
 <details>
 <summary>정답 보기</summary>
 
-LangChain의 오류(`AnthropicAuthenticationError` 등)가 `anthropic`의 오류(`AuthenticationError` 등)의 자식 종류이기 때문입니다. 자식 종류의 오류는 부모 종류의 `except`에 잡힙니다.
+파서가 응답에서 글만 꺼내 돌려주므로 Token 정보는 버려집니다. 비용이 필요하면 파서를 빼고 `prompt | llm`으로 두고, 결과의 `.text`와 `.usage_metadata`를 직접 꺼냅니다.
 
 </details>
 
-**문제 5.** 같은 질문을 `anthropic`과 LangChain으로 호출했을 때 입력 Token이 같게 나온 것은 무엇을 뜻합니까?
+**문제 5.** 틀 글 안에 JSON 예시 `{"name": "지민"}`을 글자 그대로 넣으려면 어떻게 써야 합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-LangChain이 보낸 `system`과 질문을 그대로 전달했다는 뜻입니다. LangChain은 `anthropic` 위에 얹은 같은 호출의 다른 포장입니다. (출력 Token은 Claude가 매번 새로 쓰는 답의 길이에 따라 다릅니다.)
+중괄호를 두 번씩 써서 `{{"name": "지민"}}`으로 씁니다. 그러면 `{`, `}`가 빈칸이 아니라 글자로 취급되어 결과에 `{"name": "지민"}`이 나옵니다.
 
 </details>
 
-**문제 6.** `model=`을 `modle=`로 잘못 쓰면 어떤 오류가 나며, 어디를 먼저 읽어야 합니까?
+**문제 6.** `isinstance(answer, str)`은 무엇을 알려 줍니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`ValidationError ... model_name Field required`가 나지만, 오류 맨 위의 `UserWarning: modle is not default parameter` 경고 줄에 `modle`이라는 잘못된 이름이 그대로 적혀 있으므로 그 줄을 먼저 읽으면 오타를 찾을 수 있습니다.
+`answer`가 `str`(글) 종류의 값인지를 `True` 또는 `False`로 알려 줍니다. 파서가 돌려준 값이 정말 글인지 확인할 때 썼습니다.
 
 </details>
 
 ### 핵심 정리
 
-- LangChain은 여러 AI의 모델과 도구를 같은 방식으로 다루게 해 주는 도구 모음이고, Claude는 `langchain-anthropic`의 `ChatAnthropic`으로 호출합니다.
-- `llm.invoke(입력)`이 `create`에 해당하며, 답은 `response.text`, Token은 `response.usage_metadata`로 꺼냅니다.
-- 메시지는 `SystemMessage`(규칙), `HumanMessage`(사람), `AIMessage`(AI)로 구분하고, `system`은 리스트 맨 앞에 넣습니다. 기존 `{"role": ..., "content": ...}` 딕셔너리 리스트도 그대로 넘길 수 있습니다.
-- LangChain의 오류는 `anthropic` 오류의 자식 종류라서 기존 `except anthropic....`이 그대로 통합니다.
-- `ask_langchain`은 `ask_claude`와 같은 모양(답, 입력 Token, 출력 Token)으로 만들어 서로 바꿔 끼우기 쉽습니다. 웹 연결은 스트리밍과 함께 브랜치 24에서 합니다.
-- LangChain은 `anthropic` 위에 얹은 같은 호출의 다른 포장이라 입력 Token과 비용 계산이 같습니다. 진짜 장점은 브랜치 23의 PromptTemplate, OutputParser, LCEL에서 드러납니다.
-- 오류를 만났을 때는 오류 메시지의 맨 위 경고 줄과 오타부터 확인합니다.
-- 다음 브랜치(23)에서는 PromptTemplate, OutputParser, LCEL(체인으로 연결하는 문법)을 배웁니다.
+- `PromptTemplate`, `ChatPromptTemplate`은 빈칸이 있는 지시문 틀이고, 값은 `.format(...)` 또는 `.invoke({...})`로 채웁니다.
+- `StrOutputParser`는 응답에서 글만 꺼내는 부품입니다. 틀, 모델, 파서는 모두 `.invoke(입력)`으로 실행합니다.
+- `chain = prompt | llm | parser`처럼 `|`로 이어 붙이면 하나의 체인이 되고, 체인은 입력 딕셔너리만 바꿔 재사용합니다. 이 방식을 LCEL이라고 부릅니다.
+- 대화 기록은 `MessagesPlaceholder`로, 규칙은 `("system", "{system_prompt}")` 빈칸으로 틀에 넣습니다. 기존 `{"role": ..., "content": ...}` 리스트를 그대로 넘길 수 있습니다.
+- 파서를 붙이면 Token 정보가 사라집니다. 비용을 보여 주는 챗봇은 `prompt | llm`으로 두고 `.text`와 `.usage_metadata`를 직접 꺼냅니다.
+- `ask_chain`은 `ask_claude`, `ask_langchain`과 같은 모양(답, 입력 Token, 출력 Token)이라 서로 바꿔 끼우기 쉽습니다. 웹 연결은 스트리밍과 함께 브랜치 24에서 합니다.
+- 다음 브랜치(24)에서는 LangChain으로 스트리밍(stream)을 하고, 배포 리허설(Streamlit Community Cloud)을 합니다.

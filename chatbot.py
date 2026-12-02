@@ -1,4 +1,5 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 import json
 from datetime import datetime
 import anthropic
@@ -155,6 +156,23 @@ def ask_langchain(llm, messages, system_prompt=""):
         full_messages = [{"role": "system", "content": system_prompt}] + messages
 
     response = llm.invoke(full_messages)
+
+    usage = response.usage_metadata
+    return response.text, usage["input_tokens"], usage["output_tokens"]
+
+
+chat_prompt = ChatPromptTemplate.from_messages([
+    ("system", "{system_prompt}"),
+    MessagesPlaceholder("history"),
+])
+
+
+def ask_chain(llm, messages, system_prompt=""):
+    if system_prompt == "":
+        system_prompt = "당신은 도움이 되는 도우미입니다."
+
+    chain = chat_prompt | llm
+    response = chain.invoke({"system_prompt": system_prompt, "history": messages})
 
     usage = response.usage_metadata
     return response.text, usage["input_tokens"], usage["output_tokens"]
