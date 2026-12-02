@@ -1,464 +1,468 @@
-## 30. 로그인과 사용자별 RLS
+## 31. Structured Output
 
-> 브랜치: `30` / 학습 시간: 4시간
+> 브랜치: `31` / 학습 시간: 3시간
 
 ### 목표
 
-- Supabase **Auth**로 이메일과 비밀번호 회원가입·로그인을 Python에서 합니다.
-- `messages` 표에 `user_id` 열을 더하고, 브랜치 29의 **임시 정책**을 지운 뒤 **사용자별 정책**으로 바꿉니다.
-- 로그인하지 않은 사람, 사용자 1, 사용자 2로 접근해서 **서로의 대화가 분리되는지** 직접 확인합니다.
-- `chatbot.py`의 저장 함수에 `user_id`를 반영하고 로그인 함수 세 개를 추가합니다.
-- 터미널 챗봇과 웹 앱(`streamlit_app.py`)에 로그인을 붙이고, 웹 앱의 대화를 DB에 저장·불러오게 합니다.
-- Streamlit Community Cloud에 새 앱을 만들어 **배포 환경에서도 같은 동작인지** 확인합니다.
+- Claude의 답을 **글이 아니라 정해진 양식(칸)에 채운 값**으로 받는 이유와 방법을 이해합니다.
+- 파이썬 `class`와 Pydantic `BaseModel`로 양식을 만듭니다.
+- `with_structured_output`으로 Claude가 양식을 채우게 하고, `result.score`처럼 칸을 바로 꺼내 씁니다.
+- 칸에 설명(`Field`), 범위(`ge`, `le`), 정해진 값(`Literal`), 목록(`list[str]`)을 붙여 양식을 다듬습니다.
+- `include_raw=True`로 Token 수를 확인하고, 양식에 안 맞는 답이 와도 프로그램이 멈추지 않게 만듭니다.
+- 양식과 분석 함수를 `chatbot.py`로 정리하고, 웹 앱에 "후기 분석" 화면을 붙입니다.
 
 ### 핵심 개념
 
-| 개념                                | 설명                                                                                                    |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Supabase Auth                       | 가입한 사용자를 관리하는 기능입니다. 사용자는 `auth.users` 표에 저장됩니다.                             |
-| `auth.sign_up({...})`               | 회원가입입니다. 이메일과 비밀번호를 딕셔너리로 넘깁니다.                                                |
-| `auth.sign_in_with_password({...})` | 이메일·비밀번호 로그인입니다.                                                                           |
-| `auth.sign_out()`                   | 로그아웃입니다. 로그아웃하면 클라이언트는 다시 publishable 키로 요청합니다.                             |
-| `response.user.id`                  | 사용자의 **id**(uuid)입니다. 저장할 때 `user_id`로 씁니다.                                              |
-| `response.session`                  | 로그인 상태 정보입니다. 이메일 확인이 켜져 있으면 가입 직후에는 없을 수 있습니다.                       |
-| 로그인 정보 자동 첨부               | 로그인하면 그 클라이언트의 이후 요청에 로그인 정보가 **자동으로** 붙습니다.                             |
-| 사용자마다 클라이언트               | 한 클라이언트를 여러 사람이 함께 쓰면 로그인 상태가 섞입니다. 사람마다 따로 만듭니다.                   |
-| `uuid`                              | `3f2a...`처럼 생긴 긴 id 형식입니다.                                                                    |
-| `references auth.users`             | 이 열의 값은 **실제 가입한 사용자의 id**여야 합니다.                                                    |
-| `not null`                          | 비워 둘 수 없는 열입니다.                                                                               |
-| `create index`                      | 열로 찾는 속도를 높입니다. 정책이 비교하는 열에 만듭니다.                                               |
-| `auth.uid()`                        | 지금 요청한 로그인 사용자의 id입니다. 로그인하지 않은 요청에서는 `null`이라 비교가 참이 되지 않습니다.  |
-| `(select auth.uid())`               | 행마다 함수를 부르지 않고 한 번만 계산하게 하는 권장 모양입니다.                                        |
-| `to authenticated`                  | 로그인한 요청에만 적용하는 정책입니다. `to`를 빼면 `anon`까지 포함됩니다.                               |
-| `using` / `with check`              | `using`은 대상이 될 행의 조건(조회·삭제), `with check`는 넣을 새 행의 조건(추가)입니다.                 |
-| `AuthError`                         | 로그인·가입 오류의 **공통 부모**입니다. `AuthApiError`와 `AuthInvalidCredentialsError`를 모두 잡습니다. |
-| `st.form("이름")`                   | 입력칸 여러 개를 묶어서 버튼을 눌렀을 때 한꺼번에 보냅니다.                                             |
-| `form_submit_button("글자")`        | 폼 안의 버튼입니다. 눌렀으면 `True`입니다.                                                              |
-| `type="password"`                   | 입력한 글자를 가립니다.                                                                                 |
-| `st.stop()`                         | 그 줄에서 화면 그리기를 멈춥니다. 로그인 전에는 챗봇 화면이 나타나지 않습니다.                          |
-| `try / except / else`               | `else`는 오류가 나지 않았을 때만 실행됩니다.                                                            |
-| `st.session_state.pop("키", None)`  | 키를 지웁니다. 키가 없어도 오류가 나지 않습니다.                                                        |
+| 개념                               | 설명                                                                                                                                                                                                              |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 자유 글 vs 구조화된 값             | 글은 사람이 읽기에 좋지만 프로그램이 값을 꺼내기 어렵습니다. 칸이 정해진 값은 `result.score`처럼 바로 꺼내 쓰고 계산할 수 있습니다. 편지와 **신청서 양식**의 차이입니다.                                          |
+| `class 이름(BaseModel):`           | 양식을 만드는 문장입니다. 이름은 관례상 첫 글자를 대문자로 씁니다.                                                                                                                                                |
+| 칸                                 | `칸이름: 종류` 모양입니다. 예: `score: int`                                                                                                                                                                       |
+| 객체                               | 양식을 채운 것입니다. `Review(sentiment="긍정", score=4)`                                                                                                                                                         |
+| `객체.칸이름`                      | 칸을 꺼냅니다. 딕셔너리의 `객체["칸이름"]`과 같은 일을 합니다.                                                                                                                                                    |
+| Pydantic                           | 칸의 종류를 검사하고, 바꿀 수 있는 값은 바꿔 주는 도구입니다. `langchain-anthropic`과 함께 설치됩니다.                                                                                                            |
+| `ValidationError`                  | 양식에 맞지 않는 값을 넣었을 때 나는 오류입니다.                                                                                                                                                                  |
+| `.model_dump()`                    | 객체를 딕셔너리로 바꿉니다.                                                                                                                                                                                       |
+| `.model_validate({...})`           | 딕셔너리를 양식에 맞는지 검사하면서 객체로 만듭니다.                                                                                                                                                              |
+| `e.errors()`                       | 틀린 칸마다 위치(`loc`)와 이유(`msg`)를 알려 줍니다.                                                                                                                                                              |
+| `Field(description="...")`         | 칸에 설명을 붙입니다. Claude가 이 설명을 보고 무엇을 넣을지 판단합니다.                                                                                                                                           |
+| `Field(..., ge=1, le=5)`           | 숫자 범위입니다. `ge`는 이상, `le`는 이하입니다.                                                                                                                                                                  |
+| `Literal["긍정", "부정", "중립"]`  | 이 값들 중 하나만 들어갈 수 있는 칸입니다.                                                                                                                                                                        |
+| `list[str]`                        | 글자들의 목록 칸입니다. 빈 목록도 됩니다.                                                                                                                                                                         |
+| `"""설명"""`                       | `class` 바로 아래에 적으면 양식 전체의 설명이 됩니다.                                                                                                                                                             |
+| JSON Schema                        | `class`를 Claude에게 전달하는 형식입니다. 칸 설명, 고를 수 있는 값, 범위가 들어 있습니다.                                                                                                                         |
+| `llm.with_structured_output(양식)` | 답을 양식에 맞추도록 시키는 새 모델 객체를 만듭니다. 원래 `llm`은 그대로입니다.                                                                                                                                   |
+| `include_raw=True`                 | 결과가 `{"parsed", "raw", "parsing_error"}` 딕셔너리로 돌아옵니다. `parsed`는 양식을 채운 결과(실패하면 `None`), `raw`는 원래 메시지(여기에 Token 수가 있음), `parsing_error`는 양식에 안 맞았을 때의 오류입니다. |
+| 오류를 안내 글로                   | `include_raw`를 쓰지 않으면 양식에 안 맞는 답에서 `ValidationError`가 바로 납니다. 쓰면 `parsing_error`에 담겨서 안내 글로 바꿀 수 있습니다.                                                                      |
+| `ModelRefusalError`                | 모델이 답을 거절할 때 나는 오류입니다. 이 과정에서는 다루지 않습니다.                                                                                                                                             |
+| `st.radio("제목", [선택지...])`    | 여러 개 중 하나만 고르는 버튼입니다. 고른 값이 돌아옵니다.                                                                                                                                                        |
 
 ### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 30
+git switch -c 31
 git branch
 ```
 
 예상 결과:
 
 ```text
-On branch 29
+On branch 30
 nothing to commit, working tree clean
-Switched to a new branch '30'
+Switched to a new branch '31'
   01
   ...
-  29
-* 30
+  30
+* 31
   main
 ```
 
 ### 질문과 답변
 
-**Q. 잠시 과정이 무엇이 남았지?**
+**Q. 이 브랜치의 과정이 뭔지 좀 쉽게 얘기해 줄 수 있니?**
 
-A. 현재 브랜치 30 안에서는 이메일 확인 설정, Python 회원가입·로그인, `user_id` 열, 사용자별 정책, 두 사용자 확인, 함수 정리, 웹 앱 연결, 배포 확인, README가 남아 있었습니다. 전체로는 브랜치 01~29를 마쳤고, 이후는 다음과 같습니다.
+A. 지금까지 Claude의 답은 "그냥 글"이었습니다. 사람이 읽기에는 좋지만 프로그램이 거기서 "긍정"이나 "4점" 같은 값을 꺼내 쓰기는 어렵고, 답의 말투가 조금만 바뀌어도 깨집니다. 그래서 **칸이 정해진 신청서 양식**을 먼저 만들어 주고 "여기에 맞춰 채워 줘"라고 시키는 것이 Structured Output입니다. 이번 브랜치에서는 ① 파이썬 `class`로 양식 만들기 ② Claude에게 양식을 주고 채우게 하기 ③ 칸에 설명·범위·정해진 값 붙이기 ④ 양식에 안 맞는 답에 대처하기 ⑤ 웹 앱에 붙이기를 합니다. 다음 브랜치들(32 Generative UI, 33 Tool Calling)도 모두 "정해진 모양으로 받는 것"이 출발점이라 바탕이 됩니다.
 
-| 구간  | 내용                                                                                              |
-| ----- | ------------------------------------------------------------------------------------------------- |
-| 31~34 | Structured Output, Generative UI, Tool Calling, 여러 도구·오류 처리                               |
-| 35~39 | RAG 개념과 문서 처리, Embedding+pgvector, 유사도 검색·답변, 출처·검색 실패 처리, Multimodal(선택) |
-| 40~43 | Workflow+LangGraph, 분기·반복, AI Agent, Sub-Agent                                                |
-| 44~46 | LangSmith, Evaluation·Guardrails, MCP(시연)                                                       |
-| 47~49 | 기획, 구현 I·II                                                                                   |
-| 50~51 | 점검·시연 준비, 배포·시연                                                                         |
+### 실습 2. 양식(class) 만들기: `pydantic_basic.py`
 
-미리 정할 것은 수강생 API 키 배포 방식(브랜치 51 전), Embedding 제공자(브랜치 36 전)입니다.
-
-### 실습 2. 로그인 방식 정하기와 이메일 확인 끄기
-
-| 선택        | 결정                                                                                                                                                                                                                                                   |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 로그인 방식 | **이메일 + 비밀번호**. 추가 설정이 거의 없고 Python 코드로 바로 실습할 수 있습니다. (이메일 링크는 메일 수신과 리다이렉트 설정이, 소셜 로그인은 외부 서비스 앱 등록이 필요합니다.)                                                                     |
-| 이메일 확인 | **실습 동안만 끄기**. [Supabase 문서](https://supabase.com/docs/guides/auth/passwords)에 따르면 호스팅된 프로젝트는 이메일 확인이 기본으로 켜져 있습니다. 켜져 있으면 가입 후 메일의 링크를 눌러야 하는데, 실습용 가짜 주소는 메일을 받을 수 없습니다. |
-
-1. Supabase 대시보드에서 프로젝트를 엽니다.
-2. **Authentication**에서 로그인 방식 설정(**Sign In / Providers** 또는 **Providers**)의 **Email**을 엽니다.
-3. **Confirm email** 스위치를 끄고 **Save**를 누릅니다.
-
-메뉴 이름은 대시보드 개편에 따라 조금 다를 수 있습니다.
-
-> **주의:** 이 설정은 실습용입니다. 실제 서비스를 열기 전에 다시 켤지 브랜치 51에서 정합니다.
-
-### 실습 3. Python으로 회원가입과 로그인
-
-프로젝트 최상위 폴더에 `auth_test.py`를 만듭니다.
+API를 부르지 않고 양식만 연습합니다. 프로젝트 최상위 폴더에 `pydantic_basic.py`를 만듭니다.
 
 ```python
-# 회원가입, 로그아웃, 로그인 (터미널 실습)
+# Pydantic 양식(class) 기초 (터미널 실습, API 호출 없음)
+
+from pydantic import BaseModel, ValidationError
+
+
+class Review(BaseModel):
+    sentiment: str
+    score: int
+
+
+review = Review(sentiment="긍정", score=4)
+print("양식을 채운 결과:", review)
+print("감정 칸:", review.sentiment)
+print("점수 칸:", review.score)
+
+print("\n[글자 '2'를 숫자 칸에 넣으면]")
+review2 = Review(sentiment="부정", score="2")
+print(review2.score, type(review2.score))
+
+print("\n[숫자로 바꿀 수 없는 글자를 넣으면]")
+try:
+    Review(sentiment="중립", score="높음")
+except ValidationError as e:
+    print("검증 오류가 났어요. 틀린 칸의 수:", e.error_count())
+
+print("\n[딕셔너리로 바꾸기]")
+print(review.model_dump())
+```
+
+```bash
+python pydantic_basic.py
+```
+
+예상 결과 (Pydantic 2.13.5 환경에서 실행해 확인한 결과입니다):
+
+```text
+양식을 채운 결과: sentiment='긍정' score=4
+감정 칸: 긍정
+점수 칸: 4
+
+[글자 '2'를 숫자 칸에 넣으면]
+2 <class 'int'>
+
+[숫자로 바꿀 수 없는 글자를 넣으면]
+검증 오류가 났어요. 틀린 칸의 수: 1
+
+[딕셔너리로 바꾸기]
+{'sentiment': '긍정', 'score': 4}
+```
+
+- `"2"`(글자)를 숫자 칸에 넣으면 `2`(정수)로 자동으로 바뀝니다. 바꿀 수 있는 값은 바꿔 줍니다.
+- `"높음"`은 숫자로 바꿀 수 없어서 오류가 납니다. 양식에 맞지 않는 값을 걸러 주는 것입니다.
+- 사용하는 Pydantic 버전에 따라 동작이 다를 수 있습니다.
+
+### 질문과 답변
+
+**Q. `pydantic_basic` 이걸 발음을 어떻게 해야 되?**
+
+A. **"파이단틱 베이식"** 에 가깝게 읽으면 됩니다. pydantic은 파이-댄-틱(`/paɪˈdæntɪk/`), basic은 베이식입니다. 영어 단어 _pedantic_(꼬치꼬치 따지는)에서 따온 이름이라는 설명이 많지만 정확한 유래는 확인하지 못했습니다. "파이던틱", "파이댄틱"으로 읽는 사람도 많아서 한 가지로 정해져 있지는 않습니다. 언더바(`_`)는 보통 읽지 않거나 "언더스코어"라고 합니다.
+
+| 증상                                              | 원인과 해결                                                  |
+| ------------------------------------------------- | ------------------------------------------------------------ |
+| `ModuleNotFoundError: No module named 'pydantic'` | 가상환경이 꺼져 있습니다. 프롬프트의 `(.venv)`를 확인합니다. |
+| `IndentationError`                                | `sentiment`, `score` 줄 앞에 공백 4칸이 있는지 확인합니다.   |
+
+### 실습 3. Claude에게 양식을 주고 채우게 하기: `structured_first.py`
+
+[LangChain 문서](https://docs.langchain.com/oss/python/langchain/models)에 따르면 `with_structured_output`은 모델의 답을 내가 정한 스키마에 맞게 제한하고, 스키마로 Pydantic 모델을 주면 Pydantic 객체가 돌아옵니다. 프로젝트 최상위 폴더에 `structured_first.py`를 만듭니다.
+
+```python
+# 구조화된 답 받기: 첫 번째 실습 (터미널 실습)
 
 import tomllib
-from supabase import create_client
-from supabase_auth.errors import AuthApiError
+from pydantic import BaseModel
+from langchain_anthropic import ChatAnthropic
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
-supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
 
-email = "student1@example.com"
-password = "test1234"
+class Review(BaseModel):
+    sentiment: str
+    score: int
 
-try:
-    response = supabase.auth.sign_up({"email": email, "password": password})
-    print("가입 성공:", response.user.email)
-    print("사용자 id:", response.user.id)
-    print("로그인 상태 정보가 있나요?", response.session is not None)
-except AuthApiError as e:
-    print("가입 실패:", e)
 
-supabase.auth.sign_out()
-print("로그아웃했어요.")
-
-try:
-    response = supabase.auth.sign_in_with_password({"email": email, "password": password})
-    print("로그인 성공:", response.user.email)
-    print("같은 사용자 id인가요?", response.user.id)
-except AuthApiError as e:
-    print("로그인 실패:", e)
-```
-
-```bash
-python auth_test.py
-```
-
-예상 결과(`id`는 다릅니다):
-
-```text
-가입 성공: student1@example.com
-사용자 id: 3f2a...(긴 문자열)
-로그인 상태 정보가 있나요? True
-로그아웃했어요.
-로그인 성공: student1@example.com
-같은 사용자 id인가요? 3f2a...(위와 같은 문자열)
-```
-
-- **한 번만** 실행합니다. 같은 이메일로 다시 실행하면 가입 단계에서 실패할 수 있습니다.
-- `로그인 상태 정보가 있나요?`가 `False`면 이메일 확인이 아직 켜져 있다는 뜻일 수 있습니다.
-- `user`, `session` 속성 이름은 설치된 패키지(2.34.1)에서 확인했습니다. 서버에 실제로 가입하는 결과는 위 예상으로 적었습니다.
-- 대시보드 **Authentication → Users**에서 가입한 사용자를 볼 수 있습니다.
-- 이 예제의 `except AuthApiError`는 **서버가 거절한 경우**만 잡습니다. 이메일이나 비밀번호가 비어 있을 때 나는 오류는 못 잡는다는 점은 아래 **자주 발생하는 오류**와 실습 8~9에서 다룹니다.
-
-### 실습 4. `user_id` 열 추가
-
-사용자별 정책은 "이 행의 주인이 요청한 사람과 같은가"를 비교합니다. 그러려면 행마다 주인의 id를 적어 둘 열이 필요합니다.
-
-기존 행은 주인이 없어서 `not null` 열을 추가할 수 없고, 사용자별 정책 아래에서는 아무에게도 보이지 않습니다. 모두 실습용 데이터라 지웁니다. 아래 `DELETE`는 **표 전체**를 지우는 의도적인 경우이고, 지우기 전에 `SELECT`로 먼저 확인합니다. SQL Editor에서 **하나씩** 실행합니다.
-
-```sql
-SELECT id, room, role, content FROM messages ORDER BY id ASC;
-```
-
-```sql
-DELETE FROM messages;
-```
-
-```sql
-ALTER TABLE messages
-ADD COLUMN user_id uuid NOT NULL REFERENCES auth.users;
-
-CREATE INDEX messages_user_id_idx ON messages (user_id);
-```
-
-확인합니다. **`table_schema = 'public'`을 꼭 넣습니다.**
-
-```sql
-SELECT column_name, data_type, is_nullable
-FROM information_schema.columns
-WHERE table_schema = 'public' AND table_name = 'messages'
-ORDER BY ordinal_position;
-```
-
-예상 결과: 6행.
-
-| column_name | data_type                | is_nullable |
-| ----------- | ------------------------ | ----------- |
-| id          | bigint                   | NO          |
-| created_at  | timestamp with time zone | NO          |
-| room        | text                     | YES         |
-| role        | text                     | YES         |
-| content     | text                     | YES         |
-| user_id     | uuid                     | NO          |
-
-스키마를 지정하지 않으면 Supabase 내부의 `realtime.messages`(`payload`, `event`, `private` 등)까지 섞여 17행이 나옵니다. 이름이 같은 표가 여러 스키마에 있을 수 있기 때문입니다.
-
-> 이 단계부터 브랜치 29의 `db_chat.py`와 옛 `db_save_message`는 `user_id`가 없어서 저장에 실패합니다. 실습 7~8에서 고칩니다.
-
-### 실습 5. 임시 정책을 지우고 사용자별 정책 만들기
-
-[RLS 문서](https://supabase.com/docs/guides/database/postgres/row-level-security)에 따르면 `to`를 빼면 `public`, 즉 `anon`까지 포함되므로 항상 역할을 적습니다. 또 `auth.uid()`는 `(select auth.uid())`로 감싸 쓰면 행마다 부르지 않고 한 번만 계산합니다.
-
-```sql
-drop policy "temp_anon_select" on messages;
-drop policy "temp_anon_insert" on messages;
-drop policy "temp_anon_delete" on messages;
-```
-
-```sql
-create policy "own_select"
-on messages for select
-to authenticated
-using ( (select auth.uid()) = user_id );
-
-create policy "own_insert"
-on messages for insert
-to authenticated
-with check ( (select auth.uid()) = user_id );
-
-create policy "own_delete"
-on messages for delete
-to authenticated
-using ( (select auth.uid()) = user_id );
-```
-
-고치기(`update`)는 쓰지 않으므로 정책을 만들지 않습니다.
-
-```sql
-SELECT policyname, cmd, roles FROM pg_policies WHERE tablename = 'messages';
-```
-
-예상 결과: 3행.
-
-| policyname | cmd    | roles           |
-| ---------- | ------ | --------------- |
-| own_select | SELECT | {authenticated} |
-| own_insert | INSERT | {authenticated} |
-| own_delete | DELETE | {authenticated} |
-
-이제 **로그인하지 않은 요청은 이 표에서 아무것도 보지 못합니다.** 브랜치 29의 임시 정책 위험이 해소되었습니다.
-
-### 실습 6. 두 사용자로 분리 확인
-
-패키지 코드에서 확인한 내용: 로그인하면 클라이언트가 그 사용자의 로그인 정보를 **이후 모든 요청에 자동으로 붙이고**, 로그아웃하면 다시 publishable 키로 돌아갑니다. 그래서 **사용자마다 클라이언트를 따로** 만듭니다.
-
-프로젝트 최상위 폴더에 `rls_test.py`를 만듭니다. 사용자 2가 없으면 스스로 가입하므로 여러 번 실행해도 됩니다.
-
-```python
-# 사용자별 정책(RLS) 확인: 로그인 안 한 사람, 사용자 1, 사용자 2 (터미널 실습)
-
-import tomllib
-from postgrest.exceptions import APIError
-from supabase import create_client
-from supabase_auth.errors import AuthApiError
-
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
-
-url = secrets["SUPABASE_URL"]
-key = secrets["SUPABASE_PUBLISHABLE_KEY"]
-
-
-def login_or_signup(email, password):
-    client = create_client(url, key)
-    try:
-        response = client.auth.sign_in_with_password({"email": email, "password": password})
-    except AuthApiError:
-        response = client.auth.sign_up({"email": email, "password": password})
-    return client, response.user.id
-
-
-anon = create_client(url, key)
-client1, id1 = login_or_signup("student1@example.com", "test1234")
-client2, id2 = login_or_signup("student2@example.com", "test1234")
-
-print("사용자 1 id:", id1)
-print("사용자 2 id:", id2)
-print("두 id가 다른가요?", id1 != id2)
-
-print("\n[1] 로그인하지 않은 사람이 messages 조회")
-response = anon.table("messages").select("*").execute()
-print("보이는 행의 수:", len(response.data))
-
-print("\n[2] 사용자 1이 자기 id로 저장")
-row = {"room": "rls-test", "role": "user", "content": "사용자 1의 비밀 메시지", "user_id": id1}
-response = client1.table("messages").insert(row).execute()
-print("저장한 행의 수:", len(response.data))
-
-print("\n[3] 사용자 2가 messages 조회")
-response = client2.table("messages").select("*").execute()
-print("보이는 행의 수:", len(response.data))
-
-print("\n[4] 사용자 2가 사용자 1의 id로 저장 시도")
-fake = {"room": "rls-test", "role": "user", "content": "남의 이름으로 저장", "user_id": id1}
-try:
-    client2.table("messages").insert(fake).execute()
-    print("저장됐어요. (정책이 잘못되었어요)")
-except APIError as e:
-    print("막혔어요:", e.message)
-
-print("\n[5] 사용자 2가 rls-test 방 삭제 시도")
-response = client2.table("messages").delete().eq("room", "rls-test").execute()
-print("지운 행의 수:", len(response.data))
-
-print("\n[6] 사용자 1이 자기 메시지 조회 후 삭제")
-response = client1.table("messages").select("content").execute()
-print("보이는 행의 수:", len(response.data))
-response = client1.table("messages").delete().eq("room", "rls-test").execute()
-print("지운 행의 수:", len(response.data))
-```
-
-```bash
-python rls_test.py
-```
-
-예상 결과(`id`는 다릅니다):
-
-```text
-사용자 1 id: 3f2a...
-사용자 2 id: 9c71...
-두 id가 다른가요? True
-
-[1] 로그인하지 않은 사람이 messages 조회
-보이는 행의 수: 0
-
-[2] 사용자 1이 자기 id로 저장
-저장한 행의 수: 1
-
-[3] 사용자 2가 messages 조회
-보이는 행의 수: 0
-
-[4] 사용자 2가 사용자 1의 id로 저장 시도
-막혔어요: new row violates row-level security policy for table "messages"
-
-[5] 사용자 2가 rls-test 방 삭제 시도
-지운 행의 수: 0
-
-[6] 사용자 1이 자기 메시지 조회 후 삭제
-보이는 행의 수: 1
-지운 행의 수: 1
-```
-
-핵심은 [3], [4], [5]입니다. 사용자 2에게는 사용자 1의 행이 보이지 않고, 남의 이름으로 저장하지 못하고, 남의 행을 지우지도 못합니다. [5]에서 오류가 아니라 `0`이 나오는 것은 "조건에 맞는 행이 **보이지 않는** 것"이라서 정상입니다. [4]의 오류 문구는 서버 버전에 따라 조금 다를 수 있습니다.
-
-### 실습 7. `chatbot.py`와 함수 테스트
-
-`user_id`가 `not null`이라서 저장할 때 반드시 같이 넘겨야 합니다. 조회·삭제 함수는 **고치지 않습니다.** 정책이 내 행만 보이게 해 주기 때문입니다.
-
-**① 기존 `db_save_message`를 아래로 통째로 바꿉니다.**
-
-```python
-def db_save_message(supabase, user_id, room, role, content):
-    row = {"user_id": user_id, "room": room, "role": role, "content": content}
-    response = supabase.table("messages").insert(row).execute()
-    return response.data[0]["id"]
-```
-
-**② 파일 맨 끝에 추가합니다.**
-
-```python
-def auth_sign_up(supabase, email, password):
-    response = supabase.auth.sign_up({"email": email, "password": password})
-    return response.user.id
-
-
-def auth_sign_in(supabase, email, password):
-    response = supabase.auth.sign_in_with_password({"email": email, "password": password})
-    return response.user.id
-
-
-def auth_sign_out(supabase):
-    supabase.auth.sign_out()
-```
-
-`auth_` 함수는 사용자 **id**를 돌려줍니다. 실패(`AuthError`)는 함수 안에서 잡지 않고 부르는 쪽에서 잡습니다. 그래야 화면에 맞는 안내를 보여 줄 수 있습니다.
-
-`db_functions_test.py`를 전체 교체합니다.
-
-```python
-# db_ 함수와 auth_ 함수 테스트 (터미널 실습)
-
-import tomllib
-from supabase import create_client
-from chatbot import (
-    auth_sign_in,
-    auth_sign_out,
-    db_delete_room,
-    db_load_messages,
-    db_save_message,
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
 )
 
-with open(".streamlit/secrets.toml", "rb") as file:
-    secrets = tomllib.load(file)
+structured_llm = llm.with_structured_output(Review)
 
-supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
+text = "배송이 정말 빨랐고 포장도 꼼꼼했어요. 다만 색이 사진보다 조금 어두웠어요."
+result = structured_llm.invoke(f"다음 상품 후기를 분석해 주세요.\n\n후기: {text}")
 
-user_id = auth_sign_in(supabase, "student1@example.com", "test1234")
-print("로그인한 사용자 id:", user_id)
-
-room = "func-test"
-
-db_save_message(supabase, user_id, room, "user", "함수로 저장한 질문")
-db_save_message(supabase, user_id, room, "assistant", "함수로 저장한 답")
-
-messages = db_load_messages(supabase, room)
-print("불러온 메시지 수:", len(messages))
-print(messages)
-
-deleted = db_delete_room(supabase, room)
-print("지운 메시지 수:", deleted)
-
-print("지운 뒤 메시지 수:", len(db_load_messages(supabase, room)))
-
-auth_sign_out(supabase)
-print("로그아웃 뒤 조회:", len(db_load_messages(supabase, room)))
+print("돌아온 것의 종류:", type(result).__name__)
+print("전체:", result)
+print("감정 칸:", result.sentiment)
+print("점수 칸:", result.score)
+print("점수에 1을 더하면:", result.score + 1)
 ```
 
 ```bash
-python db_functions_test.py
+python structured_first.py
 ```
 
-예상 결과:
+예상 결과 (Claude를 실제로 호출한 결과라 값은 다를 수 있습니다):
 
 ```text
-로그인한 사용자 id: 3f2a...
-불러온 메시지 수: 2
-[{'role': 'user', 'content': '함수로 저장한 질문'}, {'role': 'assistant', 'content': '함수로 저장한 답'}]
-지운 메시지 수: 2
-지운 뒤 메시지 수: 0
-로그아웃 뒤 조회: 0
+돌아온 것의 종류: Review
+전체: sentiment='긍정' score=4
+감정 칸: 긍정
+점수 칸: 4
+점수에 1을 더하면: 5
 ```
 
-마지막 줄은 로그아웃하면 다시 로그인하지 않은 요청이 되어 정책 때문에 아무것도 보이지 않는다는 확인입니다.
+- 첫 줄이 `Review`이고, 마지막 줄이 숫자 계산 결과면 성공입니다. 글이었다면 불가능한 계산입니다.
+- 이 양식에는 "어떤 값을 넣어야 하는지"를 적지 않았기 때문에 감정 표현이 "긍정", "positive" 등으로 달라지거나 점수 범위(1~5? 1~10?)를 Claude가 마음대로 정할 수 있습니다. 실습 4에서 고칩니다.
+- 문법과 `with_structured_output`으로 모델 객체가 만들어지는 것까지만 확인했고, Claude를 실제로 호출한 결과는 예상입니다.
 
-### 실습 8. 터미널 챗봇에 로그인 연결
+| 증상                                                     | 원인과 해결                                                               |
+| -------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `FileNotFoundError: .streamlit/secrets.toml`             | 프로젝트 최상위 폴더에서 실행했는지 확인합니다.                           |
+| `AuthenticationError`                                    | `secrets.toml`의 `ANTHROPIC_API_KEY`를 확인합니다.                        |
+| `NotFoundError`                                          | 모델 이름 `claude-haiku-5-5`의 철자를 확인합니다.                         |
+| `AttributeError: 'dict' object has no attribute 'score'` | `with_structured_output`에 `Review`가 아닌 다른 것을 넘겼는지 확인합니다. |
 
-`db_chat.py`를 전체 교체합니다. 이메일이나 비밀번호가 비어 있을 때 나는 오류도 잡도록 **`AuthError`**로 잡습니다.
+### 실습 4. 양식 다듬기: `structured_fields.py`
+
+프로젝트 최상위 폴더에 `structured_fields.py`를 만듭니다.
 
 ```python
-# 로그인하는 터미널 챗봇 (대화 기록을 Supabase에 저장, 사용자별로 분리)
+# 양식 다듬기: 설명, 목록, 정해진 값 (터미널 실습)
 
-import sys
+import json
+import tomllib
+from typing import Literal
+from pydantic import BaseModel, Field
+from langchain_anthropic import ChatAnthropic
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+
+class Review(BaseModel):
+    """상품 후기 분석 결과"""
+
+    sentiment: Literal["긍정", "부정", "중립"] = Field(description="후기 전체의 감정")
+    score: int = Field(description="만족도 점수. 1(매우 불만)부터 5(매우 만족)까지", ge=1, le=5)
+    good_points: list[str] = Field(description="후기에서 좋다고 한 점들. 없으면 빈 목록")
+    bad_points: list[str] = Field(description="후기에서 아쉽다고 한 점들. 없으면 빈 목록")
+
+
+print("[Claude가 받는 양식]")
+print(json.dumps(Review.model_json_schema(), ensure_ascii=False, indent=2))
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+structured_llm = llm.with_structured_output(Review)
+
+texts = [
+    "배송이 정말 빨랐고 포장도 꼼꼼했어요. 다만 색이 사진보다 조금 어두웠어요.",
+    "일주일 만에 고장 났어요. 고객센터도 연결이 안 됩니다.",
+    "그냥 평범해요.",
+]
+
+for text in texts:
+    result = structured_llm.invoke(f"다음 상품 후기를 분석해 주세요.\n\n후기: {text}")
+    print("\n후기:", text)
+    print("감정:", result.sentiment, "/ 점수:", result.score)
+    print("좋은 점:", result.good_points)
+    print("아쉬운 점:", result.bad_points)
+    print("좋은 점 개수:", len(result.good_points))
+```
+
+```bash
+python structured_fields.py
+```
+
+**첫 부분(양식 출력)** 은 Claude를 부르지 않으며, `description`, `enum`(고를 수 있는 값), `minimum`/`maximum`, `array`(목록)가 들어 있는 JSON Schema가 나옵니다. 이 부분은 실행해서 확인했습니다.
+
+```text
+[Claude가 받는 양식]
+{
+  "description": "상품 후기 분석 결과",
+  "properties": {
+    "sentiment": {
+      "description": "후기 전체의 감정",
+      "enum": [ "긍정", "부정", "중립" ],
+      ...
+    },
+    "score": {
+      "description": "만족도 점수. 1(매우 불만)부터 5(매우 만족)까지",
+      "maximum": 5,
+      "minimum": 1,
+      ...
+```
+
+(실제 출력은 줄이 더 많고 `enum`이 세로로 펼쳐집니다.)
+
+**이어서 세 후기의 결과** (Claude를 실제로 호출한 결과라 예상이고 값은 조금씩 다를 수 있습니다):
+
+```text
+후기: 배송이 정말 빨랐고 포장도 꼼꼼했어요. 다만 색이 사진보다 조금 어두웠어요.
+감정: 긍정 / 점수: 4
+좋은 점: ['배송이 빠름', '포장이 꼼꼼함']
+아쉬운 점: ['색이 사진보다 어두움']
+좋은 점 개수: 2
+
+후기: 일주일 만에 고장 났어요. 고객센터도 연결이 안 됩니다.
+감정: 부정 / 점수: 1
+좋은 점: []
+아쉬운 점: ['일주일 만에 고장', '고객센터 연결 불가']
+좋은 점 개수: 0
+
+후기: 그냥 평범해요.
+감정: 중립 / 점수: 3
+좋은 점: []
+아쉬운 점: []
+좋은 점 개수: 0
+```
+
+- 감정은 세 값 중 하나, 점수는 1~5, 좋은 점과 아쉬운 점은 `len(...)`으로 셀 수 있는 목록입니다.
+- 범위 제한(`ge`, `le`)이 Claude에게 어떻게 전달되는지는 확인하지 못했습니다. 양식에 `minimum`/`maximum`이 들어가는 것까지만 확인했습니다. Claude가 범위를 벗어난 값을 주면 Pydantic이 `ValidationError`로 걸러 주는 것은 작은 예제로 확인했습니다. (감정에 `"좋음"`, 점수에 `9`를 넣으면 각각 1개 칸 오류)
+
+| 증상                                       | 원인과 해결                                                                             |
+| ------------------------------------------ | --------------------------------------------------------------------------------------- |
+| `NameError: name 'Literal' is not defined` | `from typing import Literal`이 빠졌습니다.                                              |
+| `NameError: name 'Field' is not defined`   | `from pydantic import BaseModel, Field`를 확인합니다.                                   |
+| 양식 출력의 한글이 깨짐                    | `ensure_ascii=False`가 빠졌습니다.                                                      |
+| `ValidationError`                          | Claude의 값이 양식을 벗어났습니다. 한 번 더 실행해 보고, 실습 5에서 대처 방법을 봅니다. |
+
+### 실습 5. Token 확인과 양식에 안 맞는 답 다루기: `structured_raw.py`
+
+`include_raw=True`를 쓰면 결과가 `{"parsed", "raw", "parsing_error"}` 딕셔너리로 돌아옵니다. `include_raw`를 쓰지 않으면 양식에 안 맞는 답이 올 때 `ValidationError`가 바로 터지는 것을 가짜 응답으로 확인했습니다. 프로젝트 최상위 폴더에 `structured_raw.py`를 만듭니다.
+
+```python
+# Token 확인과 양식에 안 맞는 답 다루기 (터미널 실습)
+
+import tomllib
+from typing import Literal
+import anthropic
+from pydantic import BaseModel, Field, ValidationError
+from langchain_anthropic import ChatAnthropic
+
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
+
+
+class Review(BaseModel):
+    """상품 후기 분석 결과"""
+
+    sentiment: Literal["긍정", "부정", "중립"] = Field(description="후기 전체의 감정")
+    score: int = Field(description="만족도 점수. 1(매우 불만)부터 5(매우 만족)까지", ge=1, le=5)
+    good_points: list[str] = Field(description="후기에서 좋다고 한 점들. 없으면 빈 목록")
+    bad_points: list[str] = Field(description="후기에서 아쉽다고 한 점들. 없으면 빈 목록")
+
+
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+raw_llm = llm.with_structured_output(Review, include_raw=True)
+
+
+def analyze_review(text):
+    # 돌려주는 값: (분석 결과 또는 None, 입력 Token, 출력 Token, 안내 글)
+    if text.strip() == "":
+        return None, 0, 0, "후기가 비어 있어요."
+
+    try:
+        result = raw_llm.invoke(f"다음 상품 후기를 분석해 주세요.\n\n후기: {text}")
+    except anthropic.APIError as e:
+        return None, 0, 0, f"Claude 호출 중 오류가 났어요: {e}"
+
+    usage = result["raw"].usage_metadata
+    in_tokens = usage["input_tokens"]
+    out_tokens = usage["output_tokens"]
+
+    if result["parsing_error"] is not None:
+        return None, in_tokens, out_tokens, f"양식에 맞지 않는 답이 왔어요: {result['parsing_error']}"
+
+    return result["parsed"], in_tokens, out_tokens, ""
+
+
+print("[1] 정상 분석")
+review, in_tokens, out_tokens, message = analyze_review("배송이 빠르고 포장이 좋아요. 가격이 조금 비싸요.")
+print("결과:", review)
+print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+print("안내 글:", repr(message))
+
+print("\n[2] 빈 후기")
+review, in_tokens, out_tokens, message = analyze_review("   ")
+print("결과:", review)
+print("안내 글:", message)
+
+print("\n[3] 양식에 안 맞는 값이 들어오면 (직접 만든 값으로 시험)")
+try:
+    Review.model_validate({"sentiment": "좋음", "score": 9, "good_points": [], "bad_points": []})
+except ValidationError as e:
+    print("틀린 칸의 수:", e.error_count())
+    for error in e.errors():
+        print(" -", error["loc"], ":", error["msg"])
+```
+
+```bash
+python structured_raw.py
+```
+
+예상 결과: **[2]와 [3]은 Claude를 부르지 않아서 항상 같은 결과**이고 실행해 확인했습니다. [1]은 Claude를 호출한 결과라 예상이며 숫자와 내용은 다를 수 있습니다.
+
+```text
+[1] 정상 분석
+결과: sentiment='긍정' score=4 good_points=['배송이 빠름', '포장이 좋음'] bad_points=['가격이 비쌈']
+입력 NNN Token, 출력 NN Token
+안내 글: ''
+
+[2] 빈 후기
+결과: None
+안내 글: 후기가 비어 있어요.
+
+[3] 양식에 안 맞는 값이 들어오면 (직접 만든 값으로 시험)
+틀린 칸의 수: 2
+ - ('sentiment',) : Input should be '긍정', '부정' or '중립'
+ - ('score',) : Input should be less than or equal to 5
+```
+
+- [1]의 입력 Token에는 후기 글뿐 아니라 양식 설명도 포함될 수 있습니다. 정확히 어떻게 전달되는지는 확인하지 못했습니다.
+- 양식에 안 맞는 실제 Claude 답은 마음대로 일으킬 수 없어서 [3]은 직접 만든 값으로 시험했습니다.
+- 모델이 답을 거절하면 `ModelRefusalError`가 난다고 공식 문서에 나옵니다. 이름이 `langchain_core.exceptions`에 있는 것은 확인했지만 거절을 일으켜 보지는 못했고, 이 코드에서는 다루지 않습니다.
+
+| 증상                                                       | 원인과 해결                                               |
+| ---------------------------------------------------------- | --------------------------------------------------------- |
+| `KeyError: 'raw'` / `'Review' object is not subscriptable` | `include_raw=True`를 빠뜨렸습니다.                        |
+| 안내 글에 `양식에 맞지 않는 답이 왔어요`                   | 정상 처리된 것입니다. 계속되면 안내 글 전체를 확인합니다. |
+
+### 실습 6. `chatbot.py`로 정리: `structured_func_test.py`
+
+양식과 분석 함수를 `chatbot.py`로 옮깁니다. Claude 호출 오류(`anthropic.APIError`)는 함수 안에서 잡지 않고 부르는 쪽이 잡습니다. (브랜치 22의 `ask_chain`과 같은 방식입니다.)
+
+**① `chatbot.py` 맨 위에 두 줄을 추가합니다.**
+
+```python
+from typing import Literal
+from pydantic import BaseModel, Field
+```
+
+**② `chatbot.py` 맨 끝에 추가합니다.**
+
+```python
+class Review(BaseModel):
+    """상품 후기 분석 결과"""
+
+    sentiment: Literal["긍정", "부정", "중립"] = Field(description="후기 전체의 감정")
+    score: int = Field(description="만족도 점수. 1(매우 불만)부터 5(매우 만족)까지", ge=1, le=5)
+    good_points: list[str] = Field(description="후기에서 좋다고 한 점들. 없으면 빈 목록")
+    bad_points: list[str] = Field(description="후기에서 아쉽다고 한 점들. 없으면 빈 목록")
+
+
+def make_review_llm(llm):
+    return llm.with_structured_output(Review, include_raw=True)
+
+
+def analyze_review(review_llm, text):
+    # 돌려주는 값: (분석 결과 또는 None, 입력 Token, 출력 Token, 안내 글)
+    if text.strip() == "":
+        return None, 0, 0, "후기가 비어 있어요."
+
+    result = review_llm.invoke(f"다음 상품 후기를 분석해 주세요.\n\n후기: {text}")
+
+    usage = result["raw"].usage_metadata
+    in_tokens = usage["input_tokens"]
+    out_tokens = usage["output_tokens"]
+
+    if result["parsing_error"] is not None:
+        return None, in_tokens, out_tokens, f"양식에 맞지 않는 답이 왔어요: {result['parsing_error']}"
+
+    return result["parsed"], in_tokens, out_tokens, ""
+```
+
+프로젝트 최상위 폴더에 `structured_func_test.py`를 만듭니다.
+
+```python
+# chatbot.py의 후기 분석 함수 테스트 (터미널 실습)
+
 import tomllib
 import anthropic
-from postgrest.exceptions import APIError
 from langchain_anthropic import ChatAnthropic
-from supabase import create_client
-from supabase_auth.errors import AuthError
-from chatbot import (
-    add_message,
-    ask_chain,
-    auth_sign_in,
-    auth_sign_out,
-    auth_sign_up,
-    build_system_prompt,
-    db_delete_room,
-    db_load_messages,
-    db_save_message,
-    limit_messages,
-    personas,
-)
+from chatbot import analyze_review, make_review_llm
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
@@ -468,110 +472,66 @@ llm = ChatAnthropic(
     api_key=secrets["ANTHROPIC_API_KEY"],
     max_tokens=1000,
 )
-supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
+review_llm = make_review_llm(llm)
 
-system_prompt = build_system_prompt(personas["간결한 도우미"])
+texts = [
+    "배송이 정말 빨랐고 포장도 꼼꼼했어요. 다만 색이 사진보다 조금 어두웠어요.",
+    "일주일 만에 고장 났어요. 고객센터도 연결이 안 됩니다.",
+    "",
+]
 
-print("1. 로그인  2. 회원가입")
-choice = input("선택 (1 또는 2): ").strip()
-email = input("이메일: ").strip()
-password = input("비밀번호 (6자 이상): ").strip()
+total_in = 0
+total_out = 0
 
-try:
-    if choice == "2":
-        user_id = auth_sign_up(supabase, email, password)
-    else:
-        user_id = auth_sign_in(supabase, email, password)
-except AuthError as e:
-    print("로그인(가입)에 실패했어요:", e)
-    sys.exit()
-
-print("로그인했어요:", email)
-
-room = input("대화방 이름 (그냥 엔터를 치면 방1): ").strip()
-if room == "":
-    room = "방1"
-
-try:
-    messages = db_load_messages(supabase, room)
-except APIError as e:
-    print("기록을 불러오지 못했어요:", e)
-    sys.exit()
-
-print(f"'{room}' 방에서 이전 대화 {len(messages)}개를 불러왔어요.")
-for message in messages[-2:]:
-    print("  (이전)", message["role"], ":", message["content"])
-
-print("끝내려면 '종료', 이 방의 기록을 지우려면 '/새대화'를 입력하세요.")
-
-while True:
-    question = input(f"\n[{room}] 나: ").strip()
-
-    if question == "종료":
-        break
-
-    if question == "":
-        print("질문이 비어 있어요. 다시 입력해 주세요.")
-        continue
-
-    if question == "/새대화":
-        try:
-            deleted = db_delete_room(supabase, room)
-        except APIError as e:
-            print("기록을 지우지 못했어요:", e)
-            continue
-        messages = []
-        print(f"'{room}' 방의 기록 {deleted}개를 지웠어요. 새 대화를 시작합니다.")
-        continue
-
-    add_message(messages, "user", question)
-    to_send = limit_messages(messages, 5)
-
+for text in texts:
     try:
-        answer, in_tokens, out_tokens = ask_chain(llm, to_send, system_prompt)
+        review, in_tokens, out_tokens, message = analyze_review(review_llm, text)
     except anthropic.APIError as e:
-        messages.pop()
-        print("오류가 발생했어요. 방금 질문은 취소됩니다.")
-        print("자세한 내용:", e)
+        print("Claude 호출 중 오류가 났어요:", e)
         continue
 
-    add_message(messages, "assistant", answer)
-    print("Claude:", answer)
-    print(f"(보낸 메시지 {len(to_send)}개, 입력 {in_tokens} Token, 출력 {out_tokens} Token)")
+    total_in = total_in + in_tokens
+    total_out = total_out + out_tokens
 
-    try:
-        db_save_message(supabase, user_id, room, "user", question)
-        db_save_message(supabase, user_id, room, "assistant", answer)
-    except APIError as e:
-        print("(경고) DB 저장에 실패했어요. 이 대화는 다음에 불러오지 못할 수 있어요:", e)
+    print("\n후기:", repr(text))
+    if review is None:
+        print("분석하지 못했어요:", message)
+    else:
+        print(f"{review.sentiment} / {review.score}점 / 좋은 점 {len(review.good_points)}개, 아쉬운 점 {len(review.bad_points)}개")
 
-auth_sign_out(supabase)
-print(f"\n로그아웃하고 마칩니다. 이 방의 메시지 개수: {len(messages)}")
+print(f"\n합계: 입력 {total_in} Token, 출력 {total_out} Token")
 ```
 
-세 번 실행합니다.
-
-1. `student1@example.com`으로 로그인 → 방1 → `안녕, 내 이름은 지민이야.` → `종료`
-2. `student2@example.com`으로 로그인 → 방1 → `내 이름이 뭐라고 했지?` → `종료`. 같은 `방1`인데 **이전 대화가 0개**로 불러와지고, Claude는 이름을 모릅니다.
-3. 사용자 1로 다시 로그인 → 방1 → 이전 대화 2개가 보이고, `/새대화`는 **사용자 1의 2개만** 지웁니다.
-
-SQL Editor는 관리자라서 모든 사용자의 행이 보입니다. 사용자 2의 `방1` 행이 남아 있는지 확인할 수 있습니다.
-
-```sql
-SELECT user_id, room, role, content FROM messages ORDER BY id ASC;
+```bash
+python structured_func_test.py
 ```
 
-### 실습 9. 웹 앱에 로그인과 DB 연결
+예상 결과 (Claude를 호출하는 부분은 예상이고 값은 다를 수 있습니다. 가짜 응답으로 코드가 정상 동작하는 것은 확인했습니다):
 
-웹 앱에서는 세 가지를 지킵니다.
+```text
+후기: '배송이 정말 빨랐고 포장도 꼼꼼했어요. 다만 색이 사진보다 조금 어두웠어요.'
+긍정 / 4점 / 좋은 점 2개, 아쉬운 점 1개
 
-1. Supabase 클라이언트를 `st.session_state`에 넣어 **방문자마다 하나씩** 만듭니다. 모두가 함께 쓰면 한 사람의 로그인 상태가 다른 사람에게도 적용될 수 있습니다.
-2. 로그인하지 않았으면 로그인 화면만 보이고 `st.stop()`으로 멈춥니다.
-3. 로그아웃하면 화면의 대화(`messages`)를 `pop`으로 **삭제**합니다. 빈 리스트로 바꾸면 다음 로그인 때 DB에서 다시 불러오지 않습니다.
+후기: '일주일 만에 고장 났어요. 고객센터도 연결이 안 됩니다.'
+부정 / 1점 / 좋은 점 0개, 아쉬운 점 2개
 
-대화방 이름은 상수 `ROOM = "web"`입니다. 터미널 챗봇의 방과 섞이지 않습니다. 답이 **성공한 뒤에만** 저장하고, 기록을 지우면 DB의 `web` 방도 지웁니다. 입력이 비었을 때는 서버에 묻기 전에 안내하고, 인증 오류는 `AuthError`로 잡습니다.
+후기: ''
+분석하지 못했어요: 후기가 비어 있어요.
 
-`streamlit_app.py`의 최종 전체 코드입니다.
+합계: 입력 NNN Token, 출력 NN Token
+```
+
+세 번째(빈 후기)는 Claude를 부르지 않으므로 항상 위와 같고, 합계에도 Token이 더해지지 않습니다.
+
+| 증상                                                                      | 원인과 해결                                              |
+| ------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `ImportError: cannot import name 'analyze_review'`                        | ②를 추가하지 않았거나 저장하지 않았습니다.               |
+| `NameError: name 'BaseModel' is not defined` / `'Literal' is not defined` | ①의 import 두 줄이 빠졌습니다.                           |
+| `KeyError: 'raw'`                                                         | `make_review_llm`을 거치지 않고 일반 `llm`을 넘겼습니다. |
+
+### 실습 7. 웹 앱에 "후기 분석" 화면
+
+사이드바에 `st.radio("화면", ["대화", "후기 분석"])`을 두고, "후기 분석"을 고르면 분석 화면을 그린 뒤 `st.stop()`으로 멈춥니다. 결과는 `st.metric`과 목록으로 칸마다 보여 줍니다. `streamlit_app.py`의 최종 전체 코드입니다.
 
 ```python
 from langchain_anthropic import ChatAnthropic
@@ -582,6 +542,7 @@ from supabase import create_client
 from supabase_auth.errors import AuthError
 from chatbot import (
     add_message,
+    analyze_review,
     ask_chain_stream,
     ask_claude_stream,
     auth_sign_in,
@@ -593,6 +554,7 @@ from chatbot import (
     db_load_messages,
     db_save_message,
     limit_messages,
+    make_review_llm,
     personas,
 )
 
@@ -607,6 +569,7 @@ llm = ChatAnthropic(
     api_key=st.secrets["ANTHROPIC_API_KEY"],
     max_tokens=1000,
 )
+review_llm = make_review_llm(llm)
 
 st.title("AI Chat Studio Python")
 st.caption("Claude와 대화하는 챗봇입니다. 아래 입력창에 메시지를 입력해 대화를 시작해 보세요.")
@@ -683,6 +646,8 @@ with st.sidebar:
         st.session_state["total_output"] = 0
         st.rerun()
 
+    mode = st.radio("화면", ["대화", "후기 분석"])
+
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
 
@@ -701,6 +666,40 @@ with st.sidebar:
 
     if len(reference) > 3000:
         st.warning("자료가 길면 질문할 때마다 비용이 커져요. 꼭 필요한 내용만 남겨 주세요.")
+
+# 후기 분석 화면: 양식(Review)에 맞춰 정리된 결과를 칸으로 보여 줍니다.
+if mode == "후기 분석":
+    st.subheader("상품 후기 분석")
+    review_text = st.text_area("후기를 붙여 넣으세요", height=150)
+
+    if st.button("분석하기"):
+        try:
+            review, in_tokens, out_tokens, message = analyze_review(review_llm, review_text)
+        except anthropic.APIError as e:
+            st.error(f"Claude 호출 중 오류가 났어요: {e}")
+        else:
+            if review is None:
+                st.warning(message)
+            else:
+                col_sentiment, col_score = st.columns(2)
+                col_sentiment.metric("감정", review.sentiment)
+                col_score.metric("점수", f"{review.score} / 5")
+
+                st.write("**좋은 점**")
+                if len(review.good_points) == 0:
+                    st.caption("없음")
+                for point in review.good_points:
+                    st.write("- " + point)
+
+                st.write("**아쉬운 점**")
+                if len(review.bad_points) == 0:
+                    st.caption("없음")
+                for point in review.bad_points:
+                    st.write("- " + point)
+
+                st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+
+    st.stop()
 
 # 지난 대화를 먼저 그립니다.
 for message in st.session_state["messages"]:
@@ -801,114 +800,101 @@ streamlit run streamlit_app.py
 
 확인 순서와 예상 결과:
 
-1. 처음에는 **로그인** 화면만 보입니다.
-2. `student1@example.com`으로 로그인하면 챗봇 화면과 사이드바 맨 위의 `로그인: student1@example.com`, **로그아웃** 버튼이 보입니다.
-3. 메시지를 보내면 답이 나오고, 같은 내용이 DB의 `web` 방에 저장됩니다.
-4. F5로 새로고침하면 로그인 화면으로 돌아가고, 다시 로그인하면 3번의 대화가 보입니다.
-5. 로그아웃 후 `student2@example.com`으로 로그인하면 대화가 비어 있습니다.
-6. **대화 기록 지우기**를 누르면 화면과 DB의 `web` 방이 모두 지워집니다.
+1. 로그인하면 사이드바에 **화면: 대화 / 후기 분석** 선택이 보이고, 처음에는 **대화**입니다.
+2. **후기 분석**을 고르면 대화 입력창이 사라지고 `상품 후기 분석` 화면이 나옵니다.
+3. 후기를 붙여 넣고 **분석하기**를 누르면 감정·점수·좋은 점·아쉬운 점이 칸으로 보입니다. (값은 Claude의 답에 따라 달라지는 예상입니다.)
+4. 후기를 비우고 누르면 `후기가 비어 있어요.` 안내가 나옵니다.
+5. **대화**를 고르면 대화 화면으로 돌아옵니다.
 
-이 앱의 로그인·저장·불러오기·지우기 흐름을 가짜 로그인·DB 함수로 시험해서 확인했습니다. 실제 Supabase와 Claude에 연결한 결과는 위 예상입니다.
+가짜 분석 함수로 화면 전환, 결과 칸 표시, 빈 입력 안내, 대화로 복귀를 시험해 확인했습니다. 실제 Claude 호출 결과는 예상입니다. 분석 화면에서도 사이드바의 챗봇 성격·엔진 설정이 보이지만 분석에는 쓰이지 않습니다. `분석하기` 결과는 누른 그 순간에만 보이고 다른 곳을 누르면 사라집니다.
 
-> **`AuthError`로 바꾼 이유:** 처음에는 `AuthApiError`만 잡았는데, 이메일이나 비밀번호가 비어 있으면 패키지가 서버에 보내기 전에 `AuthInvalidCredentialsError`를 내며, 이 오류는 `AuthApiError`가 아니라서 잡히지 않고 빨간 오류 화면이 떴습니다. 두 오류의 공통 부모가 `AuthError`입니다.
-
-### 실습 10. 배포 확인
-
-배포 환경에도 Supabase 값이 필요합니다. 키는 Git에 올리지 않으므로 Streamlit Community Cloud의 설정에 입력합니다. 공식 문서([앱 설정](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/app-settings), [Secrets 관리](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management))의 안내입니다.
-
-- 새로 배포할 때는 **Advanced settings**의 Secrets 칸에 로컬 `secrets.toml`의 내용을 붙여넣고 Save를 누릅니다.
-- 배포된 앱의 비밀 값은 앱 설정(Settings)의 **Secrets** 탭에서 고칩니다.
-- 문서에서 이미 배포된 앱의 **브랜치를 바꾸는 방법**과 **Secrets 저장 후 재시작이 필요한지**는 확인하지 못했습니다.
-
-이번에는 기존 브랜치 24 앱을 그대로 두고 **브랜치 30으로 새 앱**을 만들었습니다.
-
-1. `.streamlit/secrets.toml`의 내용 전체를 복사합니다. (항목: `ANTHROPIC_API_KEY`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`)
-2. share.streamlit.io에서 **Create app**: Repository `devgreact/ai-chatbot-python-education`, Branch `30`, Main file path `streamlit_app.py`.
-3. **Advanced settings**: Python 3.12, Secrets 칸에 1번 내용을 붙여넣고 Save → Deploy.
-4. 배포 주소에서 실습 9의 확인 순서 1~5를 확인합니다.
-
-> **주의:** Secrets 화면은 캡처해서 공유하지 않습니다. 키가 그대로 보입니다.
+| 증상                                                | 원인과 해결                                        |
+| --------------------------------------------------- | -------------------------------------------------- |
+| `ImportError: cannot import name 'make_review_llm'` | 실습 6 ②를 확인합니다.                             |
+| `NameError: name 'mode' is not defined`             | 사이드바의 `mode = st.radio(...)` 줄이 빠졌습니다. |
+| 화면을 바꿔도 대화 입력창이 그대로                  | `st.stop()` 줄이나 들여쓰기를 확인합니다.          |
+| `Claude 호출 중 오류가 났어요: ...`                 | 오류 문구를 읽고 키와 모델 이름을 확인합니다.      |
 
 ### 자주 발생하는 오류
 
-| 증상                                                                                           | 원인과 해결                                                                                                                                                                 |
-| ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AuthInvalidCredentialsError: You must provide either an email or phone number and a password` | 이메일 또는 비밀번호가 비어 있습니다. 입력을 확인하고, 코드에서는 `AuthApiError`가 아니라 `AuthError`로 잡습니다. 폼 안에서는 비밀번호를 입력한 뒤 `Enter`로 제출해 봅니다. |
-| `Email not confirmed`                                                                          | 실습 2의 **Confirm email**이 꺼지지 않았습니다.                                                                                                                             |
-| 가입 후 `session`이 `None`                                                                     | 이메일 확인이 켜져 있습니다.                                                                                                                                                |
-| `column "user_id" contains null values`                                                        | `DELETE FROM messages;`를 먼저 하지 않았습니다.                                                                                                                             |
-| `information_schema` 결과가 17행                                                               | `table_schema = 'public'` 조건이 없어서 `realtime.messages` 같은 다른 스키마의 같은 이름 표까지 나왔습니다.                                                                 |
-| `policy ... already exists` / `does not exist`                                                 | 이미 만들었거나 이미 지웠습니다. `pg_policies`로 현재 정책을 확인합니다.                                                                                                    |
-| 로그인하지 않았는데 행이 보임                                                                  | 임시 정책(`temp_anon_...`)이 남아 있습니다.                                                                                                                                 |
-| 사용자 2에게 사용자 1의 행이 보임                                                              | 임시 정책이 남았거나 `to authenticated`가 빠진 정책이 있습니다.                                                                                                             |
-| `new row violates row-level security policy`                                                   | 다른 사용자의 id를 넘겼거나 로그인하지 않았습니다.                                                                                                                          |
-| `TypeError: db_save_message() missing 1 required positional argument`                          | `user_id` 인자가 빠졌습니다. 인자 순서는 `supabase, user_id, room, role, content`입니다.                                                                                    |
-| 웹 앱에서 다른 사람의 대화가 남아 보임                                                         | 로그아웃할 때 `messages`를 `pop`으로 지우지 않았습니다.                                                                                                                     |
-| 배포 앱에서 `KeyError: 'SUPABASE_URL'`                                                         | Cloud Secrets에 항목이 빠졌거나 이름이 다릅니다.                                                                                                                            |
-| 배포 시 `This repository does not exist` 등                                                    | 저장소 접근 권한(Linked accounts)과 브랜치 이름을 확인합니다.                                                                                                               |
+| 증상                                                                        | 원인과 해결                                                                                       |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `ModuleNotFoundError: No module named 'pydantic'`                           | 가상환경이 꺼져 있습니다. 프롬프트의 `(.venv)`를 확인합니다.                                      |
+| `ValidationError`                                                           | 양식에 맞지 않는 값입니다. 칸 이름과 종류, 범위(`ge`, `le`), 정해진 값(`Literal`)을 확인합니다.   |
+| `KeyError: 'raw'` / `'Review' object is not subscriptable`                  | `include_raw=True`를 빠뜨렸거나 `make_review_llm`을 거치지 않았습니다.                            |
+| `NameError: name 'Literal'`(또는 `'Field'`, `'BaseModel'`) `is not defined` | 해당 import가 빠졌습니다. (`from typing import Literal`, `from pydantic import BaseModel, Field`) |
+| `ImportError: cannot import name 'analyze_review'`                          | `chatbot.py` 끝에 함수를 추가하지 않았거나 저장하지 않았습니다.                                   |
+| 감정이 "긍정"/"positive"처럼 제멋대로                                       | `Literal`로 고를 값을 제한하지 않았습니다.                                                        |
+| 점수 범위가 제멋대로                                                        | 칸 설명에 범위를 적고 `ge`, `le`를 붙입니다.                                                      |
+| 양식 출력의 한글이 깨짐                                                     | `json.dumps(..., ensure_ascii=False)`가 빠졌습니다.                                               |
+| 웹 앱에서 화면을 바꿔도 변화가 없음                                         | `mode` 변수와 `if mode == "후기 분석":` 블록의 `st.stop()`을 확인합니다.                          |
 
 ### 확인 문제
 
-**문제 1.** 사용자별 정책을 만들려면 `messages` 표에 왜 `user_id` 열이 필요합니까?
+**문제 1.** 자유로운 글 대신 양식에 맞춘 값으로 답을 받으면 무엇이 좋습니까?
 
 <details>
 <summary>정답 보기</summary>
 
-정책이 "이 행의 주인이 요청한 로그인 사용자와 같은가"를 `auth.uid()`와 행의 `user_id`로 비교하기 때문입니다. 행마다 주인의 id가 적혀 있어야 비교할 수 있습니다.
+프로그램이 `result.score`처럼 칸을 **바로 꺼내 쓰고 계산**할 수 있고, 답의 말투가 바뀌어도 칸의 위치가 변하지 않습니다. 글이라면 필요한 값을 글에서 잘라 내야 합니다.
 
 </details>
 
-**문제 2.** 정책에서 `to authenticated`를 빼면 어떻게 됩니까?
+**문제 2.** 다음 양식에서 `result.sentiment`에 들어갈 수 있는 값은 무엇입니까?
+
+```python
+sentiment: Literal["긍정", "부정", "중립"]
+```
 
 <details>
 <summary>정답 보기</summary>
 
-`to`가 없는 정책은 `public`에 적용되어 로그인하지 않은 `anon`까지 포함됩니다. 그래서 항상 역할을 적습니다. (`auth.uid()`가 `null`이라 비교가 참이 되지는 않지만, 정책의 대상 범위가 넓어지는 것 자체가 위험한 습관입니다.)
+`"긍정"`, `"부정"`, `"중립"` 세 값 중 하나뿐입니다. 다른 값(`"좋음"` 등)은 `ValidationError`가 납니다.
 
 </details>
 
-**문제 3.** `using`과 `with check`는 각각 언제 쓰고, 조회·추가·삭제 정책에는 어느 것을 씁니까?
+**문제 3.** `score: int = Field(description="...", ge=1, le=5)`에서 `ge=1, le=5`와 `description`은 각각 무엇을 위한 것입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`using`은 **이미 있는 행**이 대상이 될 수 있는 조건이고, `with check`는 **새로 넣을 행**이 만족해야 하는 조건입니다. 조회와 삭제는 `using`, 추가는 `with check`를 씁니다.
+`description`은 Claude가 무엇을 넣을지 판단하도록 **설명**을 주는 것이고, `ge=1, le=5`는 값이 1 이상 5 이하여야 한다는 **범위**입니다. 범위를 벗어나면 Pydantic이 `ValidationError`로 걸러 줍니다.
 
 </details>
 
-**문제 4.** 사용자 2가 사용자 1의 방을 `delete`했더니 오류 없이 `0`개가 지워졌다고 나옵니다. 왜 그렇습니까?
+**문제 4.** `with_structured_output(Review)`와 `with_structured_output(Review, include_raw=True)`의 결과는 어떻게 다릅니까?
 
 <details>
 <summary>정답 보기</summary>
 
-정책 때문에 사용자 2에게는 사용자 1의 행이 **보이지 않으므로** 삭제 대상 자체가 0개이기 때문입니다. 오류가 아니라 "내 행 중 조건에 맞는 것이 없음"입니다.
+앞의 것은 `Review` 객체 하나가 돌아오고, 양식에 안 맞는 답이면 `ValidationError`가 바로 납니다. 뒤의 것은 `{"parsed", "raw", "parsing_error"}` 딕셔너리가 돌아와서 `raw`에서 Token 수를 읽을 수 있고, 양식에 안 맞는 답도 `parsing_error`에 담겨서 안내 글로 바꿔 보여 줄 수 있습니다.
 
 </details>
 
-**문제 5.** 웹 앱에서 Supabase 클라이언트를 모든 방문자가 함께 쓰면 왜 문제가 됩니까? 어떻게 해결했습니까?
+**문제 5.** `analyze_review` 함수가 `anthropic.APIError`를 함수 안에서 잡지 않고 부르는 쪽이 잡게 한 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-로그인하면 그 클라이언트의 이후 모든 요청에 로그인 정보가 붙기 때문에, 한 사람이 로그인한 상태가 다른 방문자의 요청에도 적용될 수 있습니다. 클라이언트를 `st.session_state`에 넣어 **방문자마다 하나씩** 만들어 해결했습니다.
+브랜치 22의 `ask_chain`과 같은 방식으로, 함수는 분석에만 집중하고 오류를 어떻게 보여 줄지는 부르는 쪽(터미널은 `print`, 웹은 `st.error`)이 정하게 하려는 것입니다. 또 `chatbot.py`에 `import anthropic`이 없어도 되게 합니다.
 
 </details>
 
-**문제 6.** 이메일을 비워 두고 로그인했더니 `AuthInvalidCredentialsError`로 빨간 오류 화면이 떴습니다. `except AuthApiError`로는 왜 잡히지 않았고, 어떻게 고칩니까?
+**문제 6.** 웹 앱의 "후기 분석" 화면 블록 끝에 `st.stop()`을 둔 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`AuthInvalidCredentialsError`는 `AuthApiError`가 아니라 `AuthError`의 다른 자식 오류이기 때문입니다. 둘의 공통 부모인 `AuthError`로 잡고, 빈 입력은 서버에 묻기 전에 먼저 걸러서 안내합니다.
+그 줄에서 화면 그리기를 멈춰서 아래의 대화 화면(지난 대화, 입력창)이 같이 나타나지 않게 하기 위해서입니다. "대화"를 고르면 이 블록이 건너뛰어져 대화 화면이 나옵니다.
 
 </details>
 
 ### 핵심 정리
 
-- 사용자 관리는 Supabase Auth가 하고, Python에서는 `sign_up`, `sign_in_with_password`, `sign_out`으로 다룹니다. 로그인하면 그 클라이언트의 요청에 로그인 정보가 자동으로 붙습니다.
-- 사용자별 분리는 `user_id` 열과 `auth.uid()` 비교 정책으로 합니다. 정책에는 `to authenticated`를 명시하고 `(select auth.uid())`로 감쌉니다.
-- 임시 정책(`to anon using (true)`)은 지우고, 조회·추가·삭제 정책을 따로 만들었습니다. 조회·삭제 코드는 바꾸지 않아도 내 행만 다룹니다.
-- 로그인하지 않은 요청과 다른 사용자는 행이 보이지 않고, 남의 이름으로 저장하거나 남의 행을 지울 수 없습니다.
-- 웹 앱에서는 방문자마다 클라이언트를 따로 만들고, 로그아웃하면 화면의 대화를 지웁니다. 로그인·가입 오류는 `AuthError`로 잡습니다.
-- 이메일 확인은 실습 동안만 껐습니다. 실제 서비스 전에 다시 켤지는 브랜치 51에서 정합니다.
-- 다음 브랜치(31)는 Structured Output입니다.
+- 구조화된 답은 글이 아니라 **양식을 채운 값**이라서 칸을 바로 꺼내 쓰고 계산할 수 있습니다.
+- 양식은 `class 이름(BaseModel):`로 만들고, `Field(description=...)`, `ge`/`le`, `Literal`, `list[str]`로 설명·범위·정해진 값·목록을 붙입니다.
+- `llm.with_structured_output(양식)`으로 Claude가 양식을 채우게 합니다. 이 양식은 JSON Schema로 바뀌어 Claude에게 전달됩니다.
+- `include_raw=True`를 쓰면 Token 수를 읽을 수 있고, 양식에 안 맞는 답을 `parsing_error`로 받아 프로그램이 멈추지 않게 처리할 수 있습니다.
+- Claude 호출 오류는 부르는 쪽에서, 양식 오류와 빈 입력은 함수 안에서 안내 글로 처리합니다.
+- 웹 앱은 `st.radio`로 화면을 고르고, 분석 결과를 `st.metric`과 목록으로 칸마다 보여 줍니다.
+- 다음 브랜치(32)는 Generative UI입니다.

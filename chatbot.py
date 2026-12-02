@@ -1,4 +1,8 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
+
+from typing import Literal
+from pydantic import BaseModel, Field
+
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 import json
 from datetime import datetime
@@ -246,3 +250,32 @@ def auth_sign_in(supabase, email, password):
 
 def auth_sign_out(supabase):
     supabase.auth.sign_out()
+
+class Review(BaseModel):
+    """상품 후기 분석 결과"""
+
+    sentiment: Literal["긍정", "부정", "중립"] = Field(description="후기 전체의 감정")
+    score: int = Field(description="만족도 점수. 1(매우 불만)부터 5(매우 만족)까지", ge=1, le=5)
+    good_points: list[str] = Field(description="후기에서 좋다고 한 점들. 없으면 빈 목록")
+    bad_points: list[str] = Field(description="후기에서 아쉽다고 한 점들. 없으면 빈 목록")
+
+
+def make_review_llm(llm):
+    return llm.with_structured_output(Review, include_raw=True)
+
+
+def analyze_review(review_llm, text):
+    # 돌려주는 값: (분석 결과 또는 None, 입력 Token, 출력 Token, 안내 글)
+    if text.strip() == "":
+        return None, 0, 0, "후기가 비어 있어요."
+
+    result = review_llm.invoke(f"다음 상품 후기를 분석해 주세요.\n\n후기: {text}")
+
+    usage = result["raw"].usage_metadata
+    in_tokens = usage["input_tokens"]
+    out_tokens = usage["output_tokens"]
+
+    if result["parsing_error"] is not None:
+        return None, in_tokens, out_tokens, f"양식에 맞지 않는 답이 왔어요: {result['parsing_error']}"
+
+    return result["parsed"], in_tokens, out_tokens, ""

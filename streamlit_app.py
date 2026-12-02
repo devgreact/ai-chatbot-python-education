@@ -6,6 +6,7 @@ from supabase import create_client
 from supabase_auth.errors import AuthError
 from chatbot import (
     add_message,
+    analyze_review,
     ask_chain_stream,
     ask_claude_stream,
     auth_sign_in,
@@ -17,6 +18,7 @@ from chatbot import (
     db_load_messages,
     db_save_message,
     limit_messages,
+    make_review_llm,
     personas,
 )
 
@@ -31,6 +33,7 @@ llm = ChatAnthropic(
     api_key=st.secrets["ANTHROPIC_API_KEY"],
     max_tokens=1000,
 )
+review_llm = make_review_llm(llm)
 
 st.title("AI Chat Studio Python")
 st.caption("Claude와 대화하는 챗봇입니다. 아래 입력창에 메시지를 입력해 대화를 시작해 보세요.")
@@ -59,21 +62,21 @@ if st.session_state["user_id"] is None:
         login_clicked = col_login.form_submit_button("로그인")
         signup_clicked = col_signup.form_submit_button("회원가입")
 
-        if login_clicked or signup_clicked:
-            if login_email.strip() == "" or login_password == "":
-                st.error("이메일과 비밀번호를 모두 입력해 주세요.")
-            else:
-                try:
-                    if signup_clicked:
-                        new_user_id = auth_sign_up(supabase, login_email.strip(), login_password)
-                    else:
-                        new_user_id = auth_sign_in(supabase, login_email.strip(), login_password)
-                except AuthError as e:
-                    st.error(f"로그인(가입)에 실패했어요: {e}")
+    if login_clicked or signup_clicked:
+        if login_email.strip() == "" or login_password == "":
+            st.error("이메일과 비밀번호를 모두 입력해 주세요.")
+        else:
+            try:
+                if signup_clicked:
+                    new_user_id = auth_sign_up(supabase, login_email.strip(), login_password)
                 else:
-                    st.session_state["user_id"] = new_user_id
-                    st.session_state["email"] = login_email.strip()
-                    st.rerun()
+                    new_user_id = auth_sign_in(supabase, login_email.strip(), login_password)
+            except AuthError as e:
+                st.error(f"로그인(가입)에 실패했어요: {e}")
+            else:
+                st.session_state["user_id"] = new_user_id
+                st.session_state["email"] = login_email.strip()
+                st.rerun()
 
     st.stop()
 
@@ -107,6 +110,8 @@ with st.sidebar:
         st.session_state["total_output"] = 0
         st.rerun()
 
+    mode = st.radio("화면", ["대화", "후기 분석"])
+
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
     
@@ -125,6 +130,40 @@ with st.sidebar:
 
     if len(reference) > 3000:
         st.warning("자료가 길면 질문할 때마다 비용이 커져요. 꼭 필요한 내용만 남겨 주세요.")
+
+# 후기 분석 화면: 양식(Review)에 맞춰 정리된 결과를 칸으로 보여 줍니다.
+if mode == "후기 분석":
+    st.subheader("상품 후기 분석")
+    review_text = st.text_area("후기를 붙여 넣으세요", height=150)
+
+    if st.button("분석하기"):
+        try:
+            review, in_tokens, out_tokens, message = analyze_review(review_llm, review_text)
+        except anthropic.APIError as e:
+            st.error(f"Claude 호출 중 오류가 났어요: {e}")
+        else:
+            if review is None:
+                st.warning(message)
+            else:
+                col_sentiment, col_score = st.columns(2)
+                col_sentiment.metric("감정", review.sentiment)
+                col_score.metric("점수", f"{review.score} / 5")
+
+                st.write("**좋은 점**")
+                if len(review.good_points) == 0:
+                    st.caption("없음")
+                for point in review.good_points:
+                    st.write("- " + point)
+
+                st.write("**아쉬운 점**")
+                if len(review.bad_points) == 0:
+                    st.caption("없음")
+                for point in review.bad_points:
+                    st.write("- " + point)
+
+                st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
+
+    st.stop()
 
 # 지난 대화를 먼저 그립니다.
 for message in st.session_state["messages"]:
