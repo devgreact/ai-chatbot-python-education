@@ -917,3 +917,65 @@ def answer_with_graph(graph, question):
         "result": None,
     }
     return graph.invoke(start)["result"]
+
+def build_rag_graph_routed(gemini, supabase, doc_llm, top_k=RAG_TOP_K):
+    # build_rag_graph와 같은 흐름이지만, "건너뜀" 대신 갈림길(조건부 화살표)로 만든 그래프입니다.
+    # 노드는 자기 일만 하고, 결과(result)가 정해졌으면 갈림길이 곧바로 END로 보냅니다.
+
+    def search(state):
+        query_vector = embed_texts(gemini, [state["question"]], "RETRIEVAL_QUERY")[0]
+        rows = search_chunks(supabase, query_vector, top_k)
+        if not rows:
+            return {"rows": rows, "result": make_rag_result(MSG_NO_DATA, [], "no_data")}
+        return {"rows": rows}
+
+    def check_score(state):
+        if state["rows"][0]["similarity"] < MIN_TOP_SIMILARITY:
+            return {"result": make_rag_result(MSG_LOW_SCORE, [], "low_score")}
+        return {}
+
+    def answer(state):
+        doc_answer, in_tokens, out_tokens, message = ask_with_documents(
+            doc_llm, state["question"], state["rows"]
+        )
+        if doc_answer is None:
+            return {"result": make_rag_result(MSG_ERROR, [], "error", in_tokens, out_tokens)}
+        if not doc_answer.found:
+            return {
+                "result": make_rag_result(doc_answer.answer, [], "not_found", in_tokens, out_tokens)
+            }
+        return {"doc_answer": doc_answer, "in_tokens": in_tokens, "out_tokens": out_tokens}
+
+    def add_sources(state):
+        picked = pick_source_rows(state["doc_answer"], state["rows"])
+        result = make_rag_result(
+            state["doc_answer"].answer, picked, "ok", state["in_tokens"], state["out_tokens"]
+        )
+        return {"result": result}
+
+    def after_search(state) -> Literal["check_score", END]:
+        if state["result"] is not None:
+            return END
+        return "check_score"
+
+    def after_check_score(state) -> Literal["answer", END]:
+        if state["result"] is not None:
+            return END
+        return "answer"
+
+    def after_answer(state) -> Literal["add_sources", END]:
+        if state["result"] is not None:
+            return END
+        return "add_sources"
+
+    builder = StateGraph(RagState)
+    builder.add_node("search", search)
+    builder.add_node("check_score", check_score)
+    builder.add_node("answer", answer)
+    builder.add_node("add_sources", add_sources)
+    builder.add_edge(START, "search")
+    builder.add_conditional_edges("search", after_search)
+    builder.add_conditional_edges("check_score", after_check_score)
+    builder.add_conditional_edges("answer", after_answer)
+    builder.add_edge("add_sources", END)
+    return builder.compile()
