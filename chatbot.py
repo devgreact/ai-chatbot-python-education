@@ -16,8 +16,12 @@ from typing import Any, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware, wrap_tool_call
+from langgraph.errors import GraphRecursionError
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 import json
@@ -979,3 +983,78 @@ def build_rag_graph_routed(gemini, supabase, doc_llm, top_k=RAG_TOP_K):
     builder.add_conditional_edges("answer", after_answer)
     builder.add_edge("add_sources", END)
     return builder.compile()
+
+MAX_AGENT_ROUNDS = 5
+MAX_AGENT_TOOL_CALLS = 10
+AGENT_SYSTEM_PROMPT = "당신은 친절한 한국어 도우미입니다. 계산이나 시각, 글자 수는 도구로 확인해서 답하세요."
+
+
+@wrap_tool_call
+def catch_tool_errors(request, handler):
+    # 도구가 예외를 내면 프로그램을 멈추지 않고, 실패했다는 도구 결과로 바꿔 줍니다.
+    try:
+        return handler(request)
+    except Exception as e:
+        return ToolMessage(
+            content=f"도구를 실행하지 못했어요 ({type(e).__name__})",
+            tool_call_id=request.tool_call["id"],
+            status="error",
+        )
+
+
+def build_tool_agent(llm, tool_list=None, system_prompt=AGENT_SYSTEM_PROMPT,
+                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS):
+    # create_agent로 Agent를 만듭니다. 모델 호출 횟수와 도구 실행 횟수에 한도를 걸고, 도구 오류는 안내문으로 바꿉니다.
+    if tool_list is None:
+        tool_list = tools
+    middleware = [
+        ModelCallLimitMiddleware(run_limit=max_rounds, exit_behavior="end"),
+        ToolCallLimitMiddleware(run_limit=max_total_calls, exit_behavior="end"),
+        catch_tool_errors,
+    ]
+    return create_agent(model=llm, tools=tool_list, system_prompt=system_prompt, middleware=middleware)
+
+
+def ask_tool_agent(agent, question, max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS,
+                   recursion_limit=50):
+    # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 토큰, 출력 토큰)  (ask_with_tools와 같은 모양)
+    # max_rounds, max_total_calls는 build_tool_agent에 준 값과 같아야 합니다.
+    try:
+        final = agent.invoke({"messages": [HumanMessage(question)]}, config={"recursion_limit": recursion_limit})
+    except GraphRecursionError:
+        return f"{recursion_limit}단계를 돌아도 끝나지 않아서 멈췄어요.", [], 0, 0
+
+    messages = final["messages"]
+    steps = []
+    in_tokens = 0
+    out_tokens = 0
+    round_number = 0
+    pending = {}  # 도구 요청 번호 -> (몇 번째 바퀴, 이름, 입력값)
+    ai_count = 0
+    tool_count = 0
+    for message in messages:
+        if isinstance(message, AIMessage):
+            ai_count = ai_count + 1
+            round_number = round_number + 1
+            usage = message.usage_metadata or {}
+            in_tokens = in_tokens + usage.get("input_tokens", 0)
+            out_tokens = out_tokens + usage.get("output_tokens", 0)
+            for call in message.tool_calls:
+                pending[call["id"]] = (round_number, call["name"], call["args"])
+        elif isinstance(message, ToolMessage):
+            tool_count = tool_count + 1
+            number, name, args = pending.get(message.tool_call_id, (round_number, "알 수 없음", {}))
+            steps.append(
+                {"round": number, "name": name, "args": args, "result": get_message_text(message),
+                 "ok": message.status != "error"}
+            )
+
+    if ai_count > max_rounds:
+        answer = f"{max_rounds}바퀴를 돌아도 끝나지 않아서 멈췄어요."
+    elif tool_count > max_total_calls:
+        answer = f"도구는 질문 하나에 {max_total_calls}번까지만 실행해서 멈췄어요."
+    else:
+        answer = get_message_text(messages[-1])
+        if answer == "":
+            answer = "답을 만들지 못했어요."
+    return answer, steps, in_tokens, out_tokens
