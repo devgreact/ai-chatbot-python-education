@@ -12,7 +12,7 @@ from datetime import datetime as DateTime, timedelta, timezone
 from typing import Literal
 from pydantic import BaseModel, Field
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
@@ -631,3 +631,117 @@ def answer_with_documents(gemini, supabase, claude, question, top_k=RAG_TOP_K):
     add_message(messages, "user", question)
     text, input_tokens, output_tokens = ask_claude(claude, messages, system_prompt)
     return text, rows, input_tokens, output_tokens
+
+def pick_source_rows(doc_answer, rows):
+    # 답이 있다고 한 경우에만, 근거로 쓴 번호(1부터)를 조각 줄로 바꿉니다.
+    # 범위 밖의 번호와 중복된 번호는 버립니다. (돌려주는 값: 줄 목록)
+    if not doc_answer.found:
+        return []
+
+    picked = []
+    for number in doc_answer.used:
+        if number < 1 or number > len(rows):
+            continue
+        row = rows[number - 1]
+        if row not in picked:
+            picked.append(row)
+    return picked
+
+
+def format_sources(picked):
+    # 줄 목록을 "출처: 파일 #번호, ..." 한 줄 글로 만듭니다. 없으면 빈 글입니다.
+    if not picked:
+        return ""
+
+    names = []
+    for row in picked:
+        names.append(f"{row['source']} #{row['chunk']}")
+    return "출처: " + ", ".join(names)
+
+MIN_TOP_SIMILARITY = 0.60
+MSG_NO_DATA = "검색할 수 있는 문서가 없어요. 문서를 먼저 저장해 주세요."
+MSG_LOW_SCORE = "문서에서 관련 내용을 찾지 못했어요."
+MSG_ERROR = "답변을 만들지 못했어요. 다시 시도해 주세요."
+
+DOC_INSTRUCTION = """당신은 초록상점 안내 도우미입니다. 아래 [참고 자료]에 있는 내용만으로 질문에 답합니다.
+규칙:
+1. 참고 자료에 답이 있으면 found를 true로 하고, 답에 쓴 자료의 번호를 used에 넣습니다.
+2. 참고 자료에 답이 없으면 found를 false로 하고, used는 빈 목록으로 두고, answer에는 "자료에 없어서 알 수 없어요."라고만 씁니다.
+3. 자료에 직접 적힌 내용만 씁니다. 계산이나 추측으로 자료에 없는 규정을 만들지 않습니다. 예를 들어 자료에 "A이면 무료"와 "B이면 2,000원 추가"가 따로 적혀 있고, A와 B가 함께 해당될 때의 규정이 없으면 함께 해당되는 경우는 "자료에 없어서 알 수 없어요."라고 말합니다. 자료에 없는 내용을 "자료에 나와 있다"고 말하지 않습니다.
+4. 질문에 묻지 않은 내용은 덧붙이지 않습니다.
+5. 짧고 친절하게 답합니다.
+
+[참고 자료]
+"""
+
+
+class DocAnswer(BaseModel):
+    """문서를 근거로 한 답변"""
+
+    answer: str = Field(description="사용자에게 보여 줄 답변. 참고 자료에 있는 내용만 사용한다.")
+    found: bool = Field(description="참고 자료에 질문의 답이 있으면 true, 없으면 false")
+    used: list[int] = Field(description="답에 근거로 쓴 참고 자료 번호들. found가 false이면 빈 목록")
+
+
+def make_doc_llm(llm):
+    return llm.with_structured_output(DocAnswer, include_raw=True)
+
+
+def build_numbered_reference(rows):
+    # 찾은 조각에 [1], [2], ... 번호를 붙여 참고 자료 글 하나로 합칩니다.
+    parts = []
+    for number, row in enumerate(rows, start=1):
+        parts.append(f"[{number}]\n{row['content']}")
+    return "\n\n".join(parts)
+
+
+def ask_with_documents(doc_llm, question, rows):
+    # 돌려주는 값: (DocAnswer 또는 None, 입력 토큰, 출력 토큰, 안내 글)
+    system_prompt = DOC_INSTRUCTION + build_numbered_reference(rows)
+    result = doc_llm.invoke(
+        [SystemMessage(content=system_prompt), HumanMessage(content=question)]
+    )
+
+    usage = result["raw"].usage_metadata
+    in_tokens = usage["input_tokens"]
+    out_tokens = usage["output_tokens"]
+
+    if result["parsing_error"] is not None:
+        return None, in_tokens, out_tokens, f"양식에 맞지 않는 답이 왔어요: {result['parsing_error']}"
+
+    return result["parsed"], in_tokens, out_tokens, ""
+
+
+def make_rag_result(answer, sources, status, input_tokens=0, output_tokens=0):
+    return {
+        "answer": answer,
+        "sources": sources,
+        "status": status,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
+
+
+def answer_with_sources(gemini, supabase, doc_llm, question, top_k=RAG_TOP_K):
+    # 문서를 찾아 답하고, 근거 출처를 코드로 붙입니다. (돌려주는 값: make_rag_result의 딕셔너리)
+    # status: ok(답 있음), not_found(자료에 답 없음), low_score(점수 낮아 Claude 안 부름),
+    #         no_data(검색 결과 없음, Claude 안 부름), error(양식 오류)
+    query_vector = embed_texts(gemini, [question], "RETRIEVAL_QUERY")[0]
+    rows = search_chunks(supabase, query_vector, top_k)
+
+    if not rows:
+        return make_rag_result(MSG_NO_DATA, [], "no_data")
+
+    if rows[0]["similarity"] < MIN_TOP_SIMILARITY:
+        return make_rag_result(MSG_LOW_SCORE, [], "low_score")
+
+    doc_answer, in_tokens, out_tokens, message = ask_with_documents(doc_llm, question, rows)
+
+    if doc_answer is None:
+        return make_rag_result(MSG_ERROR, [], "error", in_tokens, out_tokens)
+
+    if not doc_answer.found:
+        return make_rag_result(doc_answer.answer, [], "not_found", in_tokens, out_tokens)
+
+    picked = pick_source_rows(doc_answer, rows)
+    return make_rag_result(doc_answer.answer, picked, "ok", in_tokens, out_tokens)
