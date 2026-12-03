@@ -1,618 +1,1110 @@
-## 39. Multimodal: 이미지 질문 (선택)
+## 40. Workflow와 LangGraph
 
-**브랜치:** `39`
+> 브랜치: `40` · 이 단계에서 만든 파일: `scripts/graph_first.py`, `scripts/graph_reducer.py`, `scripts/graph_claude.py`, `scripts/graph_rag.py`, `scripts/graph_rag_test.py`, `chatbot.py`(함수 3개 추가), `requirements.txt`(`langgraph` 추가)
 
-### 목표
+### 이 단계의 목표
 
-- 글만이 아니라 **이미지도** Claude에게 보내 답을 받습니다.
-- 이미지 보내기를 `chatbot.py` 함수로 정리하고, Streamlit 화면에서 이미지를 올려 질문합니다.
-- 보내기 **전에** 장수·크기·형식을 검사하고, API 오류를 읽기 쉬운 문구로 보여 줍니다.
+- **Workflow**(우리 코드가 순서를 정하는 흐름)가 무엇인지 알고, LangGraph로 만든다.
+- **State(메모판), Node(일하는 함수), Edge(화살표)** 세 가지로 흐름을 그래프로 표현한다.
+- 칸마다 **덮어쓰기**와 **쌓기(reducer)** 규칙을 정할 수 있다.
+- 노드 안에서 Claude를 부르는 2단계 워크플로(요약 → 번역)를 만든다.
+- 38단계의 RAG 흐름(`answer_with_sources`)을 그래프로 바꾸고, 기존 함수와 결과가 같은지 비교한다.
 
 ### 핵심 개념
 
-| 개념                  | 쉬운 설명                                                                                                                                            |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 바이트(bytes)         | 파일의 실제 내용입니다. 이미지는 글자가 아니라 바이트 덩어리입니다.                                                                                  |
-| base64                | 바이트를 알파벳과 숫자로 된 글자로 바꾸는 방식입니다. 요청은 글자(JSON)로만 보낼 수 있어서 이미지를 글자로 바꿔 보냅니다. 크기는 약 1.33배가 됩니다. |
-| `media_type`          | 이미지 종류 이름입니다(`image/png`, `image/jpeg`, `image/gif`, `image/webp`). 실제 파일 형식과 같아야 합니다.                                        |
-| 이미지 블록과 글 블록 | 메시지의 `content`를 글 하나가 아니라 **블록 목록**으로 만듭니다. 문서는 이미지를 글보다 앞에 두는 구조를 권장합니다.                                |
-| 이미지 토큰           | 이미지는 28×28 픽셀 조각 하나가 토큰 하나입니다. 가로÷28(올림) × 세로÷28(올림)입니다. 400×300이면 15 × 11 = 165토큰입니다.                           |
-| 내용으로 형식 판별    | 확장자는 이름일 뿐이라, 파일 내용을 Pillow로 열어 형식(PNG, JPEG 등)을 알아냅니다.                                                                   |
-| 보내기 전 검사        | 비용이 들기 전에 걸러 냅니다. 문제가 하나라도 있으면 Claude를 부르지 않습니다.                                                                       |
+| 낱말           | 한마디로                                              | 이 단계의 예                                |
+| -------------- | ----------------------------------------------------- | ------------------------------------------- |
+| Workflow       | 순서를 **우리 코드가** 정한 흐름                      | 요약 → 번역, 검색 → 점수 확인 → 답변 → 출처 |
+| Agent          | 순서를 **LLM이** 고르는 흐름 (42단계)                 | 아직 만들지 않음                            |
+| State          | 모든 노드가 같이 보는 메모판 (딕셔너리)               | `{"text": ..., "length": ...}`              |
+| Node           | 메모판을 보고 일하는 함수 하나                        | `clean`, `count`, `summarize`, `search`     |
+| Edge           | 다음에 누구에게 넘길지 정한 화살표                    | `add_edge("clean", "count")`                |
+| `START`, `END` | 출발점, 도착점 표시                                   | `add_edge(START, "clean")`                  |
+| `compile()`    | 조립을 끝내고 실행 가능하게 확정                      | `graph = builder.compile()`                 |
+| `invoke()`     | 처음 메모판을 넣고 한 번 실행, 최종 메모판을 돌려받음 | `graph.invoke({...})`                       |
+| reducer        | 칸에 새 값이 올 때 **어떻게 합칠지** 정한 규칙        | `Annotated[list, operator.add]`             |
+| Mermaid 글     | 순서도를 그리는 설계도 글                             | `graph.get_graph().draw_mermaid()`          |
 
-### 문서의 한도와 우리 앱의 제한
+노드 함수는 **바꿀 칸만** 딕셔너리로 돌려주고, 돌려주지 않은 칸은 그대로 남습니다. 칸에 규칙이 없으면 새 값이 **덮어씁니다.**
 
-Claude API(문서 기준)의 한도는 이렇습니다. 이미지 한 장은 base64로 바꾼 뒤 10MB 이하, 가로세로 각각 8000px 이하, 한 요청에 최대 100장(200k 컨텍스트 모델 기준)입니다. 형식은 JPEG, PNG, GIF, WebP이고, GIF 애니메이션은 첫 장면만 쓰입니다.
+---
 
-| 검사      | 우리 앱의 기준     | 이유                                                        |
-| --------- | ------------------ | ----------------------------------------------------------- |
-| 장수      | 한 번에 5장까지    | 장수가 늘면 토큰(비용)과 요청 크기가 함께 늘어납니다.       |
-| 파일 크기 | 한 장 5MB 이하     | base64로 바꾸면 약 6.7MB가 되어 API의 10MB에 여유를 둡니다. |
-| 가로세로  | 각각 8000px 이하   | API 한도                                                    |
-| 형식      | 파일 내용으로 판별 | 이름만 `.png`인 글 파일이나 이름이 틀린 파일을 걸러 냅니다. |
+### 실습 1. 첫 그래프: 글 정리 → 글자 수 세기
 
-### 정리: 중복 정의된 `run_tool_call`
+Claude 없이 LangGraph의 뼈대(State, Node, Edge, compile, invoke)만 익힙니다.
 
-`chatbot.py`에 같은 이름의 `def run_tool_call`이 441줄과 454줄에 두 번 있었습니다. 파이썬은 같은 이름의 함수가 두 번 나오면 뒤의 것으로 덮어쓰므로 앞의 것은 실행되지 않는 죽은 코드였습니다. 두 정의가 주석과 코드까지 완전히 같음을 확인하고 앞의 것을 지웠습니다. 지운 뒤 `grep -n "def run_tool_call" chatbot.py`는 한 줄(441번째 줄)만 보였고 `tool_safety_test`와 `tool_limit_test`는 이전과 같은 결과였습니다.
-
-### 실습 1. 연습용 그림 만들기 (`scripts/make_sample_image.py`)
-
-사진 대신 코드로 막대그림을 만듭니다. 파일 권리나 개인정보 걱정이 없고, 정답(빨강 낮음, 파랑 가장 높음, 초록 중간)을 알고 있어 결과를 확인할 수 있습니다. `PIL`(Pillow)은 Streamlit을 설치할 때 함께 설치됩니다.
+**1) 설치와 `requirements.txt`**
 
 ```bash
-python scripts/make_sample_image.py
+pip install langgraph
+pip show langgraph
 ```
 
-```python
-# 연습용 막대 그림을 만들어 images/sample_bars.png로 저장하기 (터미널 실습)
+`requirements.txt`의 **마지막 줄에 `langgraph`를 추가**합니다. (마지막 줄 끝에 줄바꿈이 없으면 줄이 붙으니, 파일 끝에서 Enter를 먼저 누른 뒤 입력합니다.)
 
-import os
-from PIL import Image, ImageDraw
-
-WIDTH = 400
-HEIGHT = 300
-BASE_Y = 260
-
-os.makedirs("images", exist_ok=True)
-
-image = Image.new("RGB", (WIDTH, HEIGHT), "white")
-draw = ImageDraw.Draw(image)
-
-# 막대 세 개: (왼쪽 x, 높이, 색)
-bars = [(60, 80, "red"), (160, 200, "blue"), (260, 140, "green")]
-for left, height, color in bars:
-    draw.rectangle([left, BASE_Y - height, left + 80, BASE_Y], fill=color)
-
-# 바닥선
-draw.line([30, BASE_Y, 370, BASE_Y], fill="black", width=3)
-
-image.save("images/sample_bars.png")
-print("저장했어요: images/sample_bars.png", image.size)
+```bash
+cat requirements.txt
 ```
 
 ```text
-저장했어요: images/sample_bars.png (400, 300)
+streamlit
+anthropic
+langchain-anthropic
+supabase
+langchain-text-splitters
+google-genai
+langgraph
 ```
 
-### 실습 2. 이미지 한 장 보내기 (`scripts/image_basic.py`)
-
-새 함수 없이 기존 `add_message`와 `ask_claude`를 그대로 씁니다. `ask_claude`는 `messages`를 그대로 API에 넘기므로 `content`가 블록 목록이어도 동작합니다.
-
-```bash
-python -m scripts.image_basic
-```
+**2) 파일 만들기: `scripts/graph_first.py`**
 
 ```python
-# 이미지 한 장을 Claude에게 보내서 설명 받기 (터미널 실습)
+# LangGraph 첫 그래프: 글 정리 -> 글자 수 세기 (Claude 없이, 터미널 실습)
 
-import base64
+from typing import TypedDict
+from langgraph.graph import END, START, StateGraph
+
+class State(TypedDict):
+    text: str
+    length: int
+
+def clean(state):
+    # 앞뒤 공백을 지우고, 여러 칸 띄어쓰기를 한 칸으로 줄입니다. 바꾼 칸(text)만 돌려줍니다.
+    print(" [노드 clean] 받은 상태:", state)
+    cleaned = " ".join(state["text"].split())
+    return {"text": cleaned}
+
+def count(state):
+    # 정리된 글의 글자 수를 셉니다. 바꾼 칸(length)만 돌려줍니다.
+    print(" [노드 count] 받은 상태:", state)
+    return {"length": len(state["text"])}
+
+builder = StateGraph(State)
+builder.add_node("clean", clean)
+builder.add_node("count", count)
+builder.add_edge(START, "clean")
+builder.add_edge("clean", "count")
+builder.add_edge("count", END)
+graph = builder.compile()
+
+print("[1] 실행")
+result = graph.invoke({"text": "  안녕   하세요   반가워요  "})
+print("최종 상태:", result)
+
+print("\n[2] 그림(Mermaid 글)")
+print(graph.get_graph().draw_mermaid())
+```
+
+**3) 실행**
+
+```bash
+python scripts/graph_first.py
+```
+
+**실행 결과**
+
+```text
+[1] 실행
+ [노드 clean] 받은 상태: {'text': '  안녕   하세요   반가워요  '}
+ [노드 count] 받은 상태: {'text': '안녕 하세요 반가워요'}
+최종 상태: {'text': '안녕 하세요 반가워요', 'length': 11}
+
+[2] 그림(Mermaid 글)
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+        __start__([<p>__start__</p>]):::first
+        clean(clean)
+        count(count)
+        __end__([<p>__end__</p>]):::last
+        __start__ --> clean;
+        clean --> count;
+        count --> __end__;
+        classDef default fill:#f2f0ff,line-height:1.2
+        classDef first fill-opacity:0
+        classDef last fill:#bfb6fc
+```
+
+**4) 기존 기능이 그대로인지 확인** (`langgraph`를 설치한 뒤에도 기존 동작이 같아야 합니다)
+
+```bash
+python -m scripts.source_fake_test
+python -m scripts.tool_safety_test
+```
+
+```text
+정상: 1번만 사용: [출처: docs/shop_guide.txt #3]
+순서 유지: 3번, 1번: [출처: docs/membership.txt #2, docs/shop_guide.txt #3]
+중복 제거: 2번 두 번: [출처: docs/shop_guide.txt #1]
+범위 밖 번호 버림: 0, 4, 2: [출처: docs/shop_guide.txt #1]
+found가 False면 없음: []
+번호가 비어 있으면 없음: []
+[1] 도구 한 장씩 실행해 보기
+ multiply({'a': 17, 'b': 23}) -> 391 / 성공: True
+ delete_all({}) -> 알 수 없는 도구예요: delete_all / 성공: False
+ multiply({'a': '열', 'b': 23}) -> 도구를 실행하지 못했어요 (ValidationError) / 성공: False
+
+[2] 없는 도구를 부탁하는 가짜 Claude
+답: 마지막 결과: 알 수 없는 도구예요: delete_all (error)
+기록: [{'round': 1, 'name': 'delete_all', 'args': {}, 'result': '알 수 없는 도구예요: delete_all', 'ok': False}]
+
+[3] 쪽지를 7장 쓰는 가짜 Claude (한 번에 5개까지만)
+실행 성공 개수: 5
+건너뜀: ['한 번에 5개까지만 실행해서 이 요청은 건너뛰었어요.', '한 번에 5개까지만 실행해서 이 요청은 건너뛰었어요.']
+```
+
+#### 질문과 답변
+
+**Q. 순서도를 그려준다는 거니? LangGraph가?**
+
+반만 맞습니다. LangGraph의 **본업은 그래프를 실행하는 것**입니다. 노드를 화살표 순서대로 돌려 주는 진행 요원이고, 그림은 덤으로 얻는 기능입니다. 우리가 코드로 연결한 내용이 그대로 **순서도를 그리는 설계도 글(Mermaid)**로 되돌려져 나옵니다. 이 글을 그림 도구(예: GitHub의 mermaid 코드 블록)에 넣으면 순서도가 됩니다.
+
+| 방법                 | 결과             | 추가로 필요한 것                         | 이 교재에서   |
+| -------------------- | ---------------- | ---------------------------------------- | ------------- |
+| `draw_mermaid()`     | Mermaid **글**   | 없음                                     | 사용          |
+| `draw_mermaid_png()` | PNG 그림         | 인터넷(mermaid.ink 사이트를 이용)        | 사용하지 않음 |
+| `draw_ascii()`       | 터미널 글자 그림 | `grandalf` 패키지 (없으면 `ImportError`) | 사용하지 않음 |
+
+**Q. `graph_first.py`의 코드가 뭔지 하나도 모르겠습니다.**
+
+회사의 접수 → 정리 담당 → 글자 수 세는 담당 → 출구로 이어지는 **릴레이**를 떠올려 보세요.
+
+- 모두가 같은 **메모판(화이트보드)**을 봅니다. 이것이 **State**입니다.
+- 각 담당자는 메모판을 보고 **자기가 한 일의 결과만** 적습니다. 이것이 **Node**입니다.
+- 담당자 사이의 순서를 정한 화살표가 **Edge**입니다.
+- LangGraph는 메모판을 들고 담당자들에게 차례로 돌려 주는 **진행 요원**입니다.
+
+LangGraph 없이 같은 일을 하면 이렇습니다. (읽기용이며, 이해를 돕는 비유 코드입니다.)
+
+```python
+def clean(state):
+    cleaned = " ".join(state["text"].split())
+    return {"text": cleaned}
+
+def count(state):
+    return {"length": len(state["text"])}
+
+state = {"text": "  안녕   하세요   반가워요  "}   # 처음 메모판
+
+result = clean(state)     # 정리 담당: {"text": "안녕 하세요 반가워요"}
+state.update(result)      # 메모판에 적기
+
+result = count(state)     # 세는 담당: {"length": 11}
+state.update(result)      # 메모판에 적기
+
+print(state)              # {'text': '안녕 하세요 반가워요', 'length': 11}
+```
+
+`graph_first.py`는 이 **"부르고, 적고, 다음으로 넘기기"를 LangGraph가 대신** 하게 만든 것입니다. 노드가 둘뿐이면 직접 쓰는 편이 짧지만, 41단계에서 갈림길과 반복이 생기면 직접 쓰는 `if`는 복잡해지고 그래프는 화살표만 추가하면 됩니다.
+
+코드를 다섯 덩어리로 보면 이렇습니다.
+
+| 덩어리        | 코드                                                                                   | 뜻                                              |
+| ------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| 도구 가져오기 | `from typing import TypedDict`<br>`from langgraph.graph import END, START, StateGraph` | 메모판 설계 도구, 조립 도구, 출발점/도착점 표시 |
+| 메모판 설계   | `class State(TypedDict): text: str; length: int`                                       | 메모판에 `text` 글 칸과 `length` 정수 칸이 있다 |
+| 담당자        | `def clean(state): ...` / `def count(state): ...`                                      | `state`는 지금 메모판. **바꿀 칸만** 돌려준다   |
+| 조립          | `add_node`, `add_edge`, `compile`                                                      | 담당자 등록, 화살표 연결, 조립 끝 확정          |
+| 실행          | `graph.invoke({...})`, `draw_mermaid()`                                                | 처음 메모판을 넣고 실행, 설계도 글 뽑기         |
+
+`add_node("clean", clean)`에서 따옴표 안의 `"clean"`은 **이름표(글자)**이고, 따옴표 없는 `clean`은 **함수 자체**입니다.
+
+**Q. `state.update`라는 문법이 있나요?**
+
+LangGraph나 Streamlit의 문법이 아니라 **파이썬 딕셔너리가 원래 가진 기능(메서드)**입니다. `딕셔너리.update(다른딕셔너리)`는 다른 딕셔너리의 칸을 내 딕셔너리에 **덮어써서 합칩니다.** 같은 이름의 칸은 새 값으로 바뀌고, 없던 칸은 새로 추가되며, 돌려주는 값은 없습니다(`state` 자체가 바뀝니다).
+
+```python
+state = {"text": "  안녕  ", "length": 0}
+state.update({"text": "안녕"})
+print(state)                      # {'text': '안녕', 'length': 0}
+state.update({"length": 2})
+print(state)                      # {'text': '안녕', 'length': 2}
+```
+
+주의할 점이 하나 있습니다. 위의 "LangGraph 없이" 코드는 **비유용**입니다. LangGraph가 안에서 `state.update(...)`를 그대로 부른다는 뜻이 아닙니다. 실제 LangGraph는 노드가 돌려준 칸을 메모판에 **덮어쓰는 것이 기본**이고, reducer를 지정하면 덮어쓰지 않고 **쌓을** 수 있습니다. ("돌려준 칸만 반영된다"는 결과가 같아서 `update`로 비유했습니다.)
+
+**Q. 실행 결과를 해석해 주세요.**
+
+_[1] 실행 부분_
+
+| 출력                                                               | 뜻                                                                                                          |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `[노드 clean] 받은 상태: {'text': '  안녕   하세요   반가워요  '}` | `clean`이 메모판을 받은 모습. 공백이 그대로 남아 있다                                                       |
+| `[노드 count] 받은 상태: {'text': '안녕 하세요 반가워요'}`         | `count`가 받은 메모판. 공백이 정리된 글로 **바뀌어 있다**. `clean`의 결과가 다음 담당자에게 넘어왔다는 증거 |
+| `최종 상태: {'text': '안녕 하세요 반가워요', 'length': 11}`        | `invoke`가 돌려준 최종 메모판. `length: 11`은 글자 9개 + 띄어쓰기 2칸                                       |
+
+_[2] Mermaid 글 부분_
+
+| 줄                              | 뜻                                           |
+| ------------------------------- | -------------------------------------------- |
+| `config: ... curve: linear`     | 화살표를 직선으로 그리라는 옵션              |
+| `graph TD;`                     | 순서도를 시작한다. TD는 위에서 아래로        |
+| `__start__`, `__end__`          | 우리가 쓴 `START`, `END`가 나오는 이름       |
+| `clean(clean)`, `count(count)`  | 담당자 칸                                    |
+| `__start__ --> clean;` 등 세 줄 | 우리가 `add_edge`로 이은 화살표 세 개와 같다 |
+| `classDef ...`                  | 칸 색깔 지정. 모양 꾸미기일 뿐이다           |
+
+---
+
+### 실습 2. 칸의 규칙: 덮어쓰기와 쌓기
+
+**파일 만들기: `scripts/graph_reducer.py`**
+
+```python
+# LangGraph 상태 칸: 덮어쓰기 vs 쌓기 (Claude 없이, 터미널 실습)
+
+import operator
+from typing import Annotated, TypedDict
+from langgraph.graph import END, START, StateGraph
+
+class State(TypedDict):
+    last_step: str                          # 덮어쓰기 칸
+    log: Annotated[list, operator.add]      # 쌓기 칸
+
+def step_a(state):
+    return {"last_step": "A", "log": ["A 실행"]}
+
+def step_b(state):
+    return {"last_step": "B", "log": ["B 실행"]}
+
+def step_c(state):
+    return {"last_step": "C", "log": ["C 실행"]}
+
+builder = StateGraph(State)
+builder.add_node("a", step_a)
+builder.add_node("b", step_b)
+builder.add_node("c", step_c)
+builder.add_edge(START, "a")
+builder.add_edge("a", "b")
+builder.add_edge("b", "c")
+builder.add_edge("c", END)
+graph = builder.compile()
+
+result = graph.invoke({"last_step": "", "log": ["시작"]})
+print("last_step:", result["last_step"])
+print("log:", result["log"])
+```
+
+**실행**
+
+```bash
+python scripts/graph_reducer.py
+```
+
+**실행 결과**
+
+```text
+last_step: C
+log: ['시작', 'A 실행', 'B 실행', 'C 실행']
+```
+
+| 칸          | 규칙                 | A, B, C가 차례로 돌려준 뒤                |
+| ----------- | -------------------- | ----------------------------------------- |
+| `last_step` | 덮어쓰기(기본)       | 마지막 `C`만 남음                         |
+| `log`       | 쌓기(`operator.add`) | 처음 `시작`부터 A, B, C까지 **전부 남음** |
+
+`log: Annotated[list, operator.add]`를 `log: list`로 바꾸면 `log`도 덮어써져서 `['C 실행']`만 남습니다. 노드가 `"log": ["A 실행"]`처럼 **리스트로 감싸서** 돌려주는 이유는 더하는 대상이 리스트이기 때문입니다.
+
+#### 질문과 답변
+
+**Q. `graph_reducer.py`를 이해하고 싶습니다.**
+
+이 코드는 `graph_first.py`와 거의 같고, 달라진 것은 **칸에 붙인 규칙** 하나입니다. 메모판에 두 종류의 칸이 있다고 생각하세요.
+
+| 칸          | 비유                           | 담당자가 새 내용을 가져오면 |
+| ----------- | ------------------------------ | --------------------------- |
+| `last_step` | "지금 누가 일하는 중" 한 줄 칸 | 지우고 새로 씀 (덮어쓰기)   |
+| `log`       | 방문 기록 장부                 | 아래에 한 줄 더 적음 (쌓기) |
+
+LangGraph 없이 같은 일을 하면 이렇습니다. (읽기용 비유 코드)
+
+```python
+state = {"last_step": "", "log": ["시작"]}
+
+def apply(state, result):
+    if "last_step" in result:
+        state["last_step"] = result["last_step"]         # 덮어쓰기
+    if "log" in result:
+        state["log"] = state["log"] + result["log"]      # 이어 붙이기
+
+apply(state, {"last_step": "A", "log": ["A 실행"]})
+apply(state, {"last_step": "B", "log": ["B 실행"]})
+apply(state, {"last_step": "C", "log": ["C 실행"]})
+```
+
+```text
+{'last_step': 'A', 'log': ['시작', 'A 실행']}
+{'last_step': 'B', 'log': ['시작', 'A 실행', 'B 실행']}
+{'last_step': 'C', 'log': ['시작', 'A 실행', 'B 실행', 'C 실행']}
+```
+
+이 `apply` 함수가 하는 일을 LangGraph에서는 **칸에 붙인 규칙**이 대신 합니다. `if`를 직접 쓰는 대신 칸을 선언할 때 한 번만 적는 것입니다.
+
+핵심 줄은 이것입니다.
+
+```python
+log: Annotated[list, operator.add]
+```
+
+| 앞                       | 뒤                             |
+| ------------------------ | ------------------------------ |
+| `list`                   | `operator.add`                 |
+| 칸에 **무엇이** 들어가나 | 새 값이 오면 **어떻게** 합치나 |
+
+`operator.add`는 `+`를 함수로 만든 것입니다. `operator.add(["시작"], ["A 실행"])`는 `["시작", "A 실행"]`이 됩니다. 규칙을 붙이지 않은 칸(`last_step: str`)은 기본 규칙인 덮어쓰기입니다. 노드 함수는 어느 칸이 덮어쓰기인지 쌓기인지 **전혀 모릅니다.** 값만 돌려주고, 합치는 방법은 메모판(State)의 규칙이 정합니다.
+
+한 단계씩 추적하면 이렇습니다.
+
+| 순서      | 담당자가 돌려준 값                   | `last_step` | `log`                                 |
+| --------- | ------------------------------------ | ----------- | ------------------------------------- |
+| 처음      | (invoke에 넣은 값)                   | `""`        | `['시작']`                            |
+| a 실행 후 | `{"last_step":"A","log":["A 실행"]}` | `A`         | `['시작','A 실행']`                   |
+| b 실행 후 | `{"last_step":"B","log":["B 실행"]}` | `B`         | `['시작','A 실행','B 실행']`          |
+| c 실행 후 | `{"last_step":"C","log":["C 실행"]}` | `C`         | `['시작','A 실행','B 실행','C 실행']` |
+
+---
+
+### 실습 3. 노드 안에서 Claude 부르기: 요약 → 번역
+
+```text
+[출발] → summarize(요약) → translate(번역) → [도착]
+```
+
+- 노드 함수는 `state`만 받으므로, Claude 연결(`claude`)은 파일 위쪽에서 한 번 만들어 두고 함수 안에서 그 이름을 그대로 씁니다.
+- `translate`는 `state["summary"]`를 읽습니다. 앞 노드가 메모판에 적어 둔 값을 **메모판을 통해** 받는 것입니다.
+- `usage` 칸은 **쌓기** 규칙이라 두 노드의 토큰 기록이 모두 남습니다.
+- 이 파일은 `chatbot.py`를 가져오므로 `python -m scripts.graph_claude`로 실행합니다.
+
+**파일 만들기: `scripts/graph_claude.py`**
+
+```python
+# LangGraph 워크플로: 요약 -> 번역 (노드 안에서 Claude를 부릅니다)
+# 실행: python -m scripts.graph_claude
+
+import operator
 import tomllib
-import anthropic
-from chatbot import add_message, ask_claude
+from typing import Annotated, TypedDict
 
-IMAGE_PATH = "images/sample_bars.png"
-MEDIA_TYPE = "image/png"
-QUESTION = "막대가 몇 개 있고, 가장 높은 막대는 무슨 색인가요? 짧게 답해 주세요."
+import anthropic
+from langgraph.graph import END, START, StateGraph
+
+from chatbot import ask_claude
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
 claude = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
 
-# 1. 이미지 파일을 바이트로 읽고, 글자(base64)로 바꾸기
-with open(IMAGE_PATH, "rb") as file:
-    image_bytes = file.read()
-image_text = base64.b64encode(image_bytes).decode("utf-8")
-print(f"이미지 파일 {len(image_bytes)}바이트 -> base64 글자 {len(image_text)}개")
-
-# 2. 이미지 블록과 글 블록을 한 메시지에 담기 (이미지가 먼저)
-content = [
-    {
-        "type": "image",
-        "source": {"type": "base64", "media_type": MEDIA_TYPE, "data": image_text},
-    },
-    {"type": "text", "text": QUESTION},
-]
-messages = []
-add_message(messages, "user", content)
-
-# 3. 기존 ask_claude 그대로 사용
-try:
-    text, input_tokens, output_tokens = ask_claude(claude, messages)
-except anthropic.APIError as e:
-    print("Claude 호출 중 오류가 났어요:", e)
-    raise SystemExit(1)
-
-print("[답변]", text)
-print(f"(토큰: 입력 {input_tokens}, 출력 {output_tokens})")
-```
-
-실제 결과입니다.
-
-```text
-이미지 파일 1114바이트 -> base64 글자 1488개
-[답변] 막대는 3개이고, 가장 높은 막대는 파란색입니다.
-(토큰: 입력 220, 출력 29)
-```
-
-- 1114바이트가 base64 글자 1488개가 됩니다. `⌈1114 ÷ 3⌉ × 4 = 1488`입니다.
-- 입력 토큰 220 중 이미지는 계산식으로 165토큰이고, 나머지 약 55토큰은 질문 글입니다. (이미지와 글을 따로 잰 값이 아니라 계산식에서 짐작한 값입니다.)
-
-### 실습 3. 함수로 정리하기 (`chatbot.py`, `scripts/image_func_test.py`)
-
-`chatbot.py` 맨 위에 `import base64`를 추가하고, 맨 아래에 아래를 추가했습니다. 이미지는 `(이미지 바이트, 이미지 종류)` 쌍의 목록으로 받아 한 장도 여러 장도 같은 방식으로 보냅니다.
-
-```python
-IMAGE_MEDIA_TYPES = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-}
+SUMMARY_PROMPT = "다음 글을 한국어 한두 문장으로 요약합니다. 요약문만 출력합니다."
+TRANSLATE_PROMPT = "다음 한국어 글을 자연스러운 영어로 번역합니다. 번역문만 출력합니다."
 
 
-def guess_media_type(filename):
-    # 파일 이름의 끝(확장자)으로 이미지 종류를 짐작합니다. 모르면 빈 글을 돌려줍니다.
-    extension = os.path.splitext(filename)[1].lower()
-    return IMAGE_MEDIA_TYPES.get(extension, "")
+class State(TypedDict):
+    text: str                             # 처음 글 (덮어쓰기)
+    summary: str                          # 요약 (덮어쓰기)
+    english: str                          # 영어 번역 (덮어쓰기)
+    usage: Annotated[list, operator.add]  # 토큰 기록 (쌓기)
 
 
-def make_image_block(image_bytes, media_type):
-    # 이미지 바이트를 Claude에게 보낼 이미지 블록 하나로 만듭니다.
-    image_text = base64.b64encode(image_bytes).decode("utf-8")
-    return {
-        "type": "image",
-        "source": {"type": "base64", "media_type": media_type, "data": image_text},
-    }
+def summarize(state):
+    print(" [노드 summarize] 받은 글 글자 수:", len(state["text"]))
+    messages = [{"role": "user", "content": state["text"]}]
+    answer, tokens_in, tokens_out = ask_claude(claude, messages, SUMMARY_PROMPT)
+    record = {"node": "summarize", "input": tokens_in, "output": tokens_out}
+    return {"summary": answer, "usage": [record]}
 
 
-def make_image_content(images, question):
-    # images: (이미지 바이트, 이미지 종류) 쌍의 목록. 이미지 블록들을 먼저, 글 블록을 마지막에 둡니다.
-    content = []
-    for image_bytes, media_type in images:
-        content.append(make_image_block(image_bytes, media_type))
-    content.append({"type": "text", "text": question})
-    return content
+def translate(state):
+    print(" [노드 translate] 받은 요약:", state["summary"])
+    messages = [{"role": "user", "content": state["summary"]}]
+    answer, tokens_in, tokens_out = ask_claude(claude, messages, TRANSLATE_PROMPT)
+    record = {"node": "translate", "input": tokens_in, "output": tokens_out}
+    return {"english": answer, "usage": [record]}
 
 
-def ask_about_images(client, images, question, system_prompt=""):
-    # 이미지에 대해 묻습니다. (돌려주는 값: ask_claude와 같은 (글, 입력 토큰, 출력 토큰))
-    messages = []
-    add_message(messages, "user", make_image_content(images, question))
-    return ask_claude(client, messages, system_prompt)
-```
+builder = StateGraph(State)
+builder.add_node("summarize", summarize)
+builder.add_node("translate", translate)
+builder.add_edge(START, "summarize")
+builder.add_edge("summarize", "translate")
+builder.add_edge("translate", END)
+graph = builder.compile()
 
-```bash
-python -m scripts.image_func_test
-```
-
-```python
-# 이미지 함수를 확인하기 (터미널 실습)
-
-import tomllib
-import anthropic
-from chatbot import ask_about_images, guess_media_type, make_image_content
-
-print("[1] 파일 이름으로 이미지 종류 짐작하기")
-for name in ["a.png", "B.PNG", "photo.jpg", "photo.jpeg", "x.webp", "memo.txt", "noext"]:
-    print(f" {name} -> [{guess_media_type(name)}]")
-
-with open("images/sample_bars.png", "rb") as file:
-    image_bytes = file.read()
-
-print("\n[2] 이미지 두 장 + 질문의 블록 순서")
-content = make_image_content(
-    [(image_bytes, "image/png"), (image_bytes, "image/png")], "비교해 주세요."
+SAMPLE_TEXT = (
+    "그린몰은 주문 후 평일 기준 2~3일 안에 상품을 배송합니다. "
+    "결제가 끝난 주문은 상품 준비 단계로 넘어가며, 이 단계에서는 주문을 취소할 수 있습니다. "
+    "배송이 시작된 뒤에는 취소할 수 없고, 상품을 받은 날부터 7일 안에 교환이나 반품을 신청할 수 있습니다."
 )
-for block in content:
-    print(" ", block["type"])
-first = content[0]["source"]
-print(f"첫 이미지: 종류 {first['media_type']}, 글자 {len(first['data'])}개")
-print("마지막 블록 글:", content[-1]["text"])
 
-print("\n[3] 실제로 Claude에게 묻기")
+result = graph.invoke({"text": SAMPLE_TEXT, "summary": "", "english": "", "usage": []})
+
+print("\n요약:", result["summary"])
+print("영어:", result["english"])
+print("\n토큰 기록:")
+for record in result["usage"]:
+    print(" ", record)
+total_in = sum(record["input"] for record in result["usage"])
+total_out = sum(record["output"] for record in result["usage"])
+print(f"합계: 입력 {total_in}, 출력 {total_out}")
+```
+
+**실행**
+
+```bash
+python -m scripts.graph_claude
+```
+
+**실행 결과**
+
+```text
+ [노드 summarize] 받은 글 글자 수: 145
+ [노드 translate] 받은 요약: 그린몰은 주문 후 평일 기준 2~3일 내에 배송하며, 상품 준비 단계에서는 취소가 가능하지만 배송이 시작되면 취소할 수 없습니다. 상품 수령일로부터 7일 이내에 교환이나 반품을 신청할 수 있습니다.
+
+요약: 그린몰은 주문 후 평일 기준 2~3일 내에 배송하며, 상품 준비 단계에서는 취소가 가능하지만 배송이 시작되면 취소할 수 없습니다. 상품 수령일로부터 7일 이내에 교환이나 반품을 신청할 수 있습니다.
+영어: Greenmall ships within 2–3 business days after your order is placed. You can cancel your order while the item is being prepared, but once shipping has begun, it can no longer be cancelled. Exchanges and returns can be requested within 7 days of receiving the item.
+
+토큰 기록:
+  {'node': 'summarize', 'input': 195, 'output': 113}
+  {'node': 'translate', 'input': 158, 'output': 84}
+합계: 입력 353, 출력 197
+```
+
+확인할 점은 세 가지였습니다. `[노드 translate] 받은 요약`과 `요약:` 줄의 글이 같은 것(앞 노드의 결과가 넘어옴), 토큰 기록이 두 줄 남은 것(쌓기), 합계가 두 줄의 합(195+158=353, 113+84=197)과 맞는 것입니다. 단계를 나누면 Claude를 두 번 부르므로 한 번에 처리할 때보다 **토큰이 더 듭니다.** 이 비용은 45단계(평가)에서 다시 다룹니다. 실제로 나온 Claude의 요약과 번역 문장은 호출할 때마다 조금씩 달라질 수 있습니다.
+
+---
+
+### 실습 4. RAG 흐름을 그래프로 바꾸기
+
+38단계의 `answer_with_sources`가 한 함수 안에서 하던 일을 노드 네 개로 나눕니다.
+
+```mermaid
+graph TD
+    S([START]) --> search
+    search --> check_score
+    check_score --> answer
+    answer --> add_sources
+    add_sources --> E([END])
+```
+
+| 노드          | 하는 일                                                | 쓰는 칸                           |
+| ------------- | ------------------------------------------------------ | --------------------------------- |
+| `search`      | 질문을 벡터로 바꿔 검색. 결과가 없으면 `no_data`       | `rows` (필요하면 `result`)        |
+| `check_score` | 1등 점수가 0.60 미만이면 `low_score`                   | `result`                          |
+| `answer`      | Claude 호출. 오류면 `error`, 자료에 없으면 `not_found` | `doc_answer`, 토큰, 또는 `result` |
+| `add_sources` | 출처를 붙여 `ok` 결과를 완성                           | `result`                          |
+
+- 노드가 `gemini`, `supabase`, `doc_llm`을 쓸 수 있도록 **함수 안에 노드를 만들었습니다** (`build_rag_graph`). 함수 안에서 만든 함수는 바깥 함수가 받은 값을 그대로 볼 수 있습니다.
+- 이 단계는 화살표를 **직선**으로만 이었습니다. 그래서 `result`가 이미 정해졌으면 뒤 노드가 `{}`(바꿀 칸 없음)를 돌려주며 **스스로 건너뜁니다.** 갈림길 화살표는 41단계에서 배웁니다.
+
+**파일 만들기: `scripts/graph_rag.py`**
+
+```python
+# RAG 흐름을 LangGraph로: 검색 -> 점수 확인 -> 답변 -> 출처 (직선 연결)
+# 실행: python -m scripts.graph_rag
+
+import getpass
+import tomllib
+from typing import Any, TypedDict
+
+import anthropic
+from google.genai import errors
+from langchain_anthropic import ChatAnthropic
+from langgraph.graph import END, START, StateGraph
+from postgrest.exceptions import APIError
+from supabase import create_client
+from supabase_auth.errors import AuthError
+
+from chatbot import (
+    MIN_TOP_SIMILARITY,
+    MSG_ERROR,
+    MSG_LOW_SCORE,
+    MSG_NO_DATA,
+    RAG_TOP_K,
+    ask_with_documents,
+    auth_sign_in,
+    auth_sign_out,
+    create_gemini_client,
+    embed_texts,
+    format_sources,
+    make_doc_llm,
+    make_rag_result,
+    pick_source_rows,
+    search_chunks,
+)
+
+QUESTIONS = [
+    "교환은 어떤 경우에 되나요?",
+    "제주도는 배송비가 얼마인가요?",
+    "주차장은 있나요?",
+    "오늘 서울 날씨는 어때요?",
+]
+
+
+class State(TypedDict):
+    question: str      # 사용자 질문
+    rows: list         # 검색된 조각들
+    doc_answer: Any    # Claude가 만든 구조화 답변 (없으면 None)
+    in_tokens: int     # 입력 토큰
+    out_tokens: int    # 출력 토큰
+    result: Any        # 최종 결과 딕셔너리 (아직 없으면 None)
+
+
+def build_rag_graph(gemini, supabase, doc_llm):
+    # 노드들을 이 함수 안에 만들어서, 바깥 인자(gemini, supabase, doc_llm)를 그대로 씁니다.
+
+    def search(state):
+        query_vector = embed_texts(gemini, [state["question"]], "RETRIEVAL_QUERY")[0]
+        rows = search_chunks(supabase, query_vector, RAG_TOP_K)
+        print(f" [노드 search] 찾은 조각: {len(rows)}개")
+        if not rows:
+            return {"rows": rows, "result": make_rag_result(MSG_NO_DATA, [], "no_data")}
+        return {"rows": rows}
+
+    def check_score(state):
+        if state["result"] is not None:
+            print(" [노드 check_score] 건너뜀 (이미 결과가 정해졌어요)")
+            return {}
+        top = state["rows"][0]["similarity"]
+        print(f" [노드 check_score] 1등 점수: {top:.3f}")
+        if top < MIN_TOP_SIMILARITY:
+            return {"result": make_rag_result(MSG_LOW_SCORE, [], "low_score")}
+        return {}
+
+    def answer(state):
+        if state["result"] is not None:
+            print(" [노드 answer] 건너뜀 (이미 결과가 정해졌어요)")
+            return {}
+        doc_answer, in_tokens, out_tokens, message = ask_with_documents(
+            doc_llm, state["question"], state["rows"]
+        )
+        print(" [노드 answer] Claude 호출 완료")
+        if doc_answer is None:
+            return {"result": make_rag_result(MSG_ERROR, [], "error", in_tokens, out_tokens)}
+        if not doc_answer.found:
+            return {
+                "result": make_rag_result(doc_answer.answer, [], "not_found", in_tokens, out_tokens)
+            }
+        return {"doc_answer": doc_answer, "in_tokens": in_tokens, "out_tokens": out_tokens}
+
+    def add_sources(state):
+        if state["result"] is not None:
+            print(" [노드 add_sources] 건너뜀 (이미 결과가 정해졌어요)")
+            return {}
+        picked = pick_source_rows(state["doc_answer"], state["rows"])
+        print(f" [노드 add_sources] 출처 {len(picked)}개 붙임")
+        result = make_rag_result(
+            state["doc_answer"].answer, picked, "ok", state["in_tokens"], state["out_tokens"]
+        )
+        return {"result": result}
+
+    builder = StateGraph(State)
+    builder.add_node("search", search)
+    builder.add_node("check_score", check_score)
+    builder.add_node("answer", answer)
+    builder.add_node("add_sources", add_sources)
+    builder.add_edge(START, "search")
+    builder.add_edge("search", "check_score")
+    builder.add_edge("check_score", "answer")
+    builder.add_edge("answer", "add_sources")
+    builder.add_edge("add_sources", END)
+    return builder.compile()
+
+
+def ask_graph(graph, question):
+    start = {
+        "question": question,
+        "rows": [],
+        "doc_answer": None,
+        "in_tokens": 0,
+        "out_tokens": 0,
+        "result": None,
+    }
+    return graph.invoke(start)["result"]
+
+
+def show(question, result):
+    print(f"[상태] {result['status']}")
+    print(f"[답변] {result['answer']}")
+    sources_text = format_sources(result["sources"])
+    if sources_text != "":
+        print(sources_text)
+    print(f"(토큰: 입력 {result['input_tokens']}, 출력 {result['output_tokens']})")
+
+
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
 
-claude = anthropic.Anthropic(api_key=secrets["ANTHROPIC_API_KEY"])
+gemini = create_gemini_client(secrets["GEMINI_API_KEY"])
+supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
+llm = ChatAnthropic(model="claude-haiku-5-5", api_key=secrets["ANTHROPIC_API_KEY"], max_tokens=1000)
+doc_llm = make_doc_llm(llm)
+graph = build_rag_graph(gemini, supabase, doc_llm)
 
 try:
-    text, input_tokens, output_tokens = ask_about_images(
-        claude,
-        [(image_bytes, guess_media_type("sample_bars.png"))],
-        "막대가 몇 개 있고, 가장 높은 막대는 무슨 색인가요? 짧게 답해 주세요.",
-    )
+    print("[로그인 전]")
+    result = ask_graph(graph, "환불은 며칠 안에 되나요?")
+    print(" ->", result["status"], "-", result["answer"])
+
+    email = input("이메일: ").strip()
+    password = getpass.getpass("비밀번호: ")
+    try:
+        auth_sign_in(supabase, email, password)
+    except AuthError as e:
+        print("로그인에 실패했어요:", e)
+        raise SystemExit(1)
+
+    for question in QUESTIONS:
+        print(f"\n질문: {question}")
+        show(question, ask_graph(graph, question))
+except errors.APIError as e:
+    print("Gemini 호출 중 오류가 났어요:", e)
 except anthropic.APIError as e:
     print("Claude 호출 중 오류가 났어요:", e)
-    raise SystemExit(1)
+except APIError as e:
+    print("검색하지 못했어요:", e.message)
 
-print("[답변]", text)
-print(f"(토큰: 입력 {input_tokens}, 출력 {output_tokens})")
+auth_sign_out(supabase)
+
+print("\n그림(Mermaid 글)")
+print(graph.get_graph().draw_mermaid())
 ```
 
-실제 결과입니다.
+**실행**
+
+```bash
+python -m scripts.graph_rag
+```
+
+**실행 결과** (이메일은 테스트 계정, 비밀번호는 입력해도 화면에 보이지 않는 것이 정상)
 
 ```text
-[1] 파일 이름으로 이미지 종류 짐작하기
- a.png -> [image/png]
- B.PNG -> [image/png]
- photo.jpg -> [image/jpeg]
- photo.jpeg -> [image/jpeg]
- x.webp -> [image/webp]
- memo.txt -> []
- noext -> []
+[로그인 전]
+ [노드 search] 찾은 조각: 0개
+ [노드 check_score] 건너뜀 (이미 결과가 정해졌어요)
+ [노드 answer] 건너뜀 (이미 결과가 정해졌어요)
+ [노드 add_sources] 건너뜀 (이미 결과가 정해졌어요)
+ -> no_data - 검색할 수 있는 문서가 없어요. 문서를 먼저 저장해 주세요.
+이메일: (테스트 계정 이메일)
+비밀번호:
 
-[2] 이미지 두 장 + 질문의 블록 순서
-  image
-  image
-  text
-첫 이미지: 종류 image/png, 글자 1488개
-마지막 블록 글: 비교해 주세요.
+질문: 교환은 어떤 경우에 되나요?
+ [노드 search] 찾은 조각: 3개
+ [노드 check_score] 1등 점수: 0.753
+ [노드 answer] Claude 호출 완료
+ [노드 add_sources] 출처 1개 붙임
+[상태] ok
+[답변] 상품이 불량이거나 잘못 배송된 경우에는 받은 날부터 30일 안에 교환할 수 있습니다. 이 경우 배송비는 초록상점이 부담합니다. 단순 변심으로 인한 교환은 왕복 배송비 6,000원을 고객이 부담합니다.
+출처: docs/shop_guide.txt #3
+(토큰: 입력 1474, 출력 186)
 
-[3] 실제로 Claude에게 묻기
-[답변] 막대는 3개이고, 가장 높은 막대는 파란색입니다.
-(토큰: 입력 220, 출력 29)
+질문: 제주도는 배송비가 얼마인가요?
+ [노드 search] 찾은 조각: 3개
+ [노드 check_score] 1등 점수: 0.749
+ [노드 answer] Claude 호출 완료
+ [노드 add_sources] 출처 1개 붙임
+[상태] ok
+[답변] 제주도는 기본 배송비 3,000원에 2,000원이 더 붙어 총 5,000원입니다. 다만 30,000원 이상 구매하면 기본 배송비가 무료여서, 제주 추가 배송비 2,000원이 별도로 붙는지는 자료에 없어서 알 수 없어요.
+출처: docs/shop_guide.txt #2
+(토큰: 입력 1418, 출력 189)
+
+질문: 주차장은 있나요?
+ [노드 search] 찾은 조각: 3개
+ [노드 check_score] 1등 점수: 0.619
+ [노드 answer] Claude 호출 완료
+ [노드 add_sources] 건너뜀 (이미 결과가 정해졌어요)
+[상태] not_found
+[답변] 자료에 없어서 알 수 없어요.
+(토큰: 입력 1398, 출력 91)
+
+질문: 오늘 서울 날씨는 어때요?
+ [노드 search] 찾은 조각: 3개
+ [노드 check_score] 1등 점수: 0.569
+ [노드 answer] 건너뜀 (이미 결과가 정해졌어요)
+ [노드 add_sources] 건너뜀 (이미 결과가 정해졌어요)
+[상태] low_score
+[답변] 문서에서 관련 내용을 찾지 못했어요.
+(토큰: 입력 0, 출력 0)
+
+그림(Mermaid 글)
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+        __start__([<p>__start__</p>]):::first
+        search(search)
+        check_score(check_score)
+        answer(answer)
+        add_sources(add_sources)
+        __end__([<p>__end__</p>]):::last
+        __start__ --> search;
+        answer --> add_sources;
+        check_score --> answer;
+        search --> check_score;
+        add_sources --> __end__;
+        classDef default fill:#f2f0ff,line-height:1.2
+        classDef first fill-opacity:0
+        classDef last fill:#bfb6fc
 ```
 
-- 대문자 확장자도 인식되고, 모르는 확장자는 빈 글입니다.
-- 블록 순서는 이미지, 이미지, 글입니다.
-- 함수로 정리해도 답과 토큰이 실습 2와 같습니다.
+결과를 읽는 법은 다음과 같습니다.
 
-### 실습 4. Streamlit 화면에서 이미지 올리기 (`streamlit_app.py`)
+| 질문        | 결과                  | 노드 줄                                               |
+| ----------- | --------------------- | ----------------------------------------------------- |
+| (로그인 전) | `no_data`             | `search` 뒤 세 노드 모두 건너뜀                       |
+| 교환        | `ok` + 출처           | 네 노드 모두 실행                                     |
+| 주차장      | `not_found`           | `add_sources`만 건너뜀                                |
+| 날씨        | `low_score`, 토큰 0/0 | `answer`, `add_sources` 건너뜀 (Claude를 부르지 않음) |
 
-기존 화면은 건드리지 않고, 다른 모드처럼 `if mode == "...":` 블록이 `st.stop()`으로 끝나는 패턴으로 새 모드를 추가했습니다. 이미지는 개인정보가 있을 수 있고 DB 설계(글 저장)와 맞지 않아서 대화 기록에 **저장하지 않고** 그 화면에서 한 번 쓰고 끝냅니다.
+- **주차장 질문**은 1등 점수가 0.619로 기준 0.60을 **넘어서** Claude까지 갔고, Claude가 `found=False`로 답해 `not_found`가 되었습니다. 38단계에서 측정한 "자료에 답이 없는 질문의 1등 점수 범위 0.569~0.682"에 들어가는 값입니다. 0.60 기준은 **느슨한 바닥선**이고, 걸러 내는 것은 Claude의 `found`입니다.
+- **제주도 질문**은 38단계 반복 시험에서는 `not_found`였지만 이번에는 `ok`로 나왔고, 앞부분에서 "총 5,000원"이라고 계산해 말하면서 뒷부분에서는 "자료에 없어서 알 수 없어요"라고 말해 두 문장이 서로 반쯤 어긋납니다. Claude는 같은 입력에도 매번 똑같이 답하지는 않습니다. 상태와 출처가 붙었다고 해서 답이 항상 옳다는 보증은 아니므로, 이 한계는 45단계(평가)에서 반복 측정으로 다룹니다.
 
-1. `from chatbot import (...)` 목록에 `ask_about_images,`(`analyze_review,` 아래)와 `guess_media_type,`(`generate_screen,` 아래)를 추가했습니다.
-2. 화면 목록을 `mode = st.radio("화면", ["대화", "후기 분석", "화면 구성", "도구 사용", "이미지 질문"])`로 바꿨습니다.
-3. "도구 사용" 블록 아래, `# 지난 대화를 먼저 그립니다.` 위에 아래 블록을 추가했습니다. (이 첫 버전은 실습 5에서 검사 기능이 들어간 버전으로 교체됩니다.)
+---
+
+### 실습 5. `chatbot.py`로 옮기고 기존 함수와 비교하기
+
+**1) `chatbot.py` 맨 위 import 고치기**
+
+15번째 줄 `from typing import Literal`을 아래처럼 고치고, 바로 아래에 한 줄을 추가합니다.
 
 ```python
-# 이미지 질문: 올린 이미지를 Claude가 보고 질문에 답합니다. (이미지는 저장하지 않습니다.)
-if mode == "이미지 질문":
-    st.subheader("이미지 질문")
-    st.caption("그림이나 사진을 올리고 질문하면 Claude가 이미지를 보고 답합니다. 올린 이미지는 저장하지 않아요.")
-
-    uploaded_files = st.file_uploader(
-        "이미지를 올리세요 (여러 장 가능)",
-        type=["png", "jpg", "jpeg", "gif", "webp"],
-        accept_multiple_files=True,
-    )
-
-    for uploaded in uploaded_files:
-        st.image(uploaded, caption=uploaded.name, width=200)
-
-    image_question = st.text_area("이미지에 대해 무엇이 궁금하세요?", height=100)
-
-    if st.button("이미지에 대해 물어보기"):
-        if len(uploaded_files) == 0:
-            st.warning("이미지를 먼저 올려 주세요.")
-        elif image_question.strip() == "":
-            st.warning("질문이 비어 있어요.")
-        else:
-            images = []
-            for uploaded in uploaded_files:
-                images.append((uploaded.getvalue(), guess_media_type(uploaded.name)))
-
-            try:
-                with st.spinner("이미지를 보는 중이에요..."):
-                    text, in_tokens, out_tokens = ask_about_images(
-                        client, images, image_question.strip()
-                    )
-            except anthropic.APIError as e:
-                st.error(f"Claude 호출 중 오류가 났어요: {e}")
-            else:
-                st.write("**답**")
-                st.write(text)
-                st.caption(f"이미지 {len(images)}장, 입력 {in_tokens} Token, 출력 {out_tokens} Token")
-
-    st.stop()
+from typing import Any, Literal, TypedDict
+from langgraph.graph import END, START, StateGraph
 ```
+
+**2) `chatbot.py` 맨 끝에 붙이기**
+
+파일의 마지막 줄 끝에 줄바꿈이 없었으므로, `Ctrl + End` → **Enter 두 번** → 붙여넣기 순서로 합니다. 노드 안의 `print`는 뺐습니다. 라이브러리 함수가 화면에 마음대로 글을 찍으면 안 되기 때문입니다.
+
+```python
+
+
+class RagState(TypedDict):
+    question: str      # 사용자 질문
+    rows: list         # 검색된 조각들
+    doc_answer: Any    # Claude가 만든 구조화 답변 (없으면 None)
+    in_tokens: int     # 입력 토큰
+    out_tokens: int    # 출력 토큰
+    result: Any        # 최종 결과 딕셔너리 (아직 없으면 None)
+
+
+def build_rag_graph(gemini, supabase, doc_llm, top_k=RAG_TOP_K):
+    # RAG 흐름(검색 -> 점수 확인 -> 답변 -> 출처)을 그래프로 만듭니다.
+    # 노드를 이 함수 안에 만들어서 바깥 인자(gemini, supabase, doc_llm)를 그대로 씁니다.
+    # result가 정해지면 뒤 노드는 건너뜁니다. (직선 연결이라서 41단계에서 화살표로 바꿉니다.)
+
+    def search(state):
+        query_vector = embed_texts(gemini, [state["question"]], "RETRIEVAL_QUERY")[0]
+        rows = search_chunks(supabase, query_vector, top_k)
+        if not rows:
+            return {"rows": rows, "result": make_rag_result(MSG_NO_DATA, [], "no_data")}
+        return {"rows": rows}
+
+    def check_score(state):
+        if state["result"] is not None:
+            return {}
+        if state["rows"][0]["similarity"] < MIN_TOP_SIMILARITY:
+            return {"result": make_rag_result(MSG_LOW_SCORE, [], "low_score")}
+        return {}
+
+    def answer(state):
+        if state["result"] is not None:
+            return {}
+        doc_answer, in_tokens, out_tokens, message = ask_with_documents(
+            doc_llm, state["question"], state["rows"]
+        )
+        if doc_answer is None:
+            return {"result": make_rag_result(MSG_ERROR, [], "error", in_tokens, out_tokens)}
+        if not doc_answer.found:
+            return {
+                "result": make_rag_result(doc_answer.answer, [], "not_found", in_tokens, out_tokens)
+            }
+        return {"doc_answer": doc_answer, "in_tokens": in_tokens, "out_tokens": out_tokens}
+
+    def add_sources(state):
+        if state["result"] is not None:
+            return {}
+        picked = pick_source_rows(state["doc_answer"], state["rows"])
+        result = make_rag_result(
+            state["doc_answer"].answer, picked, "ok", state["in_tokens"], state["out_tokens"]
+        )
+        return {"result": result}
+
+    builder = StateGraph(RagState)
+    builder.add_node("search", search)
+    builder.add_node("check_score", check_score)
+    builder.add_node("answer", answer)
+    builder.add_node("add_sources", add_sources)
+    builder.add_edge(START, "search")
+    builder.add_edge("search", "check_score")
+    builder.add_edge("check_score", "answer")
+    builder.add_edge("answer", "add_sources")
+    builder.add_edge("add_sources", END)
+    return builder.compile()
+
+
+def answer_with_graph(graph, question):
+    # build_rag_graph로 만든 그래프에 질문을 넣고 결과를 받습니다.
+    # (돌려주는 값: answer_with_sources와 같은 make_rag_result의 딕셔너리)
+    start = {
+        "question": question,
+        "rows": [],
+        "doc_answer": None,
+        "in_tokens": 0,
+        "out_tokens": 0,
+        "result": None,
+    }
+    return graph.invoke(start)["result"]
+```
+
+**3) 가져오기와 기존 기능 확인**
 
 ```bash
-streamlit run streamlit_app.py
+python -c "from chatbot import build_rag_graph, answer_with_graph; print('가져오기 성공')"
+grep -nE "RagState|build_rag_graph|answer_with_graph|^from typing|^from langgraph" chatbot.py
+python -m scripts.source_fake_test
+python -m scripts.tool_safety_test
 ```
 
-확인 항목입니다. (화면 결과는 이 README에 기록하지 않았습니다.)
+```text
+가져오기 성공
+15:from typing import Any, Literal, TypedDict
+16:from langgraph.graph import END, START, StateGraph
+844:class RagState(TypedDict):
+853:def build_rag_graph(gemini, supabase, doc_llm, top_k=RAG_TOP_K):
+895:    builder = StateGraph(RagState)
+908:def answer_with_graph(graph, question):
+909:    # build_rag_graph로 만든 그래프에 질문을 넣고 결과를 받습니다.
+```
 
-| 해 볼 것                                             | 기대                                                    |
-| ---------------------------------------------------- | ------------------------------------------------------- |
-| 아무것도 올리지 않고 [이미지에 대해 물어보기]        | "이미지를 먼저 올려 주세요." 경고                       |
-| `images/sample_bars.png`를 올림                      | 미리보기와 파일 이름 표시                               |
-| 이미지는 올렸지만 질문이 비어 있음                   | "질문이 비어 있어요." 경고                              |
-| `막대가 몇 개 있고, 가장 높은 막대는 무슨 색인가요?` | 3개, 파란색 취지의 답과 `이미지 1장, 입력 약 220 Token` |
-| 같은 이미지를 두 장 올리고 질문                      | `이미지 2장` 표시, 입력 토큰이 한 장일 때보다 늘어남    |
-| 다른 모드(`대화` 등)                                 | 이전과 같이 동작                                        |
+(`source_fake_test`와 `tool_safety_test`의 출력은 실습 1의 4)와 같았습니다.)
 
-### 실습 5. 보내기 전 검사와 오류 안내 (`chatbot.py`, `streamlit_app.py`, `scripts/image_check_test.py`)
+**4) 그래프 방식과 기존 방식 비교: `scripts/graph_rag_test.py`**
 
-`chatbot.py` 맨 위에 `import io`와 `from PIL import Image`를 추가하고, 맨 아래에 아래를 추가했습니다. 이미지 종류는 확장자가 아니라 파일 내용으로 알아냅니다. `PIL`은 `requirements.txt`에 직접 적혀 있지 않지만 Streamlit이 필요로 하는 라이브러리(`pip show streamlit`의 `Requires`에 `pillow`)라서 Streamlit과 함께 설치됩니다.
+Claude가 매번 다르게 답할 수 있는 질문은 합격 여부를 매기지 않고(참고용), 결과가 고정되는 질문만 **상태가 같은지** 엄격하게 비교합니다.
 
 ```python
-MAX_IMAGES = 5
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
-MAX_IMAGE_SIDE = 8000
-PIL_MEDIA_TYPES = {
-    "PNG": "image/png",
-    "JPEG": "image/jpeg",
-    "GIF": "image/gif",
-    "WEBP": "image/webp",
-}
+# 그래프 버전과 기존 함수(answer_with_sources) 비교하기 (터미널 실습)
+# 실행: python -m scripts.graph_rag_test
 
+import getpass
+import tomllib
 
-def check_images(files, max_count=MAX_IMAGES, max_bytes=MAX_IMAGE_BYTES):
-    # files: (파일 이름, 바이트) 쌍의 목록.
-    # 돌려주는 값: (보낼 이미지 목록, 문제 안내 목록). 이미지 종류는 확장자가 아니라 파일 내용으로 알아냅니다.
-    images = []
-    problems = []
-
-    if len(files) > max_count:
-        problems.append(f"이미지는 한 번에 {max_count}장까지만 보낼 수 있어요. (지금 {len(files)}장)")
-        return images, problems
-
-    for name, image_bytes in files:
-        if len(image_bytes) > max_bytes:
-            size_mb = len(image_bytes) / (1024 * 1024)
-            limit_mb = max_bytes / (1024 * 1024)
-            problems.append(f"{name}: 파일이 너무 커요. ({size_mb:.1f}MB, 최대 {limit_mb:.0f}MB)")
-            continue
-
-        try:
-            with Image.open(io.BytesIO(image_bytes)) as picture:
-                image_format = picture.format
-                width, height = picture.size
-                picture.verify()
-        except (OSError, Image.DecompressionBombError):
-            problems.append(f"{name}: 이미지 파일로 읽을 수 없어요.")
-            continue
-
-        media_type = PIL_MEDIA_TYPES.get(image_format, "")
-        if media_type == "":
-            problems.append(f"{name}: 지원하지 않는 형식이에요. ({image_format})")
-            continue
-
-        if width > MAX_IMAGE_SIDE or height > MAX_IMAGE_SIDE:
-            problems.append(f"{name}: 이미지가 너무 커요. ({width}x{height}, 가로세로 각각 {MAX_IMAGE_SIDE}px 이하)")
-            continue
-
-        images.append((image_bytes, media_type))
-
-    return images, problems
-
-
-def describe_api_error(error):
-    # Claude API 오류를 사용자에게 보여 줄 안내 글로 바꿉니다.
-    if isinstance(error, anthropic.AuthenticationError):
-        return "키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요."
-    if isinstance(error, anthropic.NotFoundError):
-        return "모델 이름을 찾을 수 없어요. 모델 이름을 확인해 주세요."
-    if isinstance(error, anthropic.BadRequestError):
-        return f"요청이 잘못되었거나 사용 한도에 도달했어요. ({error.message})"
-    if isinstance(error, anthropic.APIConnectionError):
-        return "서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
-    if isinstance(error, anthropic.APIStatusError):
-        return f"API 오류가 발생했어요. 상태 코드: {error.status_code}"
-    return f"알 수 없는 오류가 났어요: {error}"
-```
-
-```bash
-python -m scripts.image_check_test
-```
-
-```python
-# 이미지 검사 함수를 확인하기 (터미널 실습, Claude는 부르지 않습니다)
-
-import io
 import anthropic
-import httpx
-from PIL import Image
-from chatbot import MAX_IMAGE_BYTES, check_images, describe_api_error
+from google.genai import errors
+from langchain_anthropic import ChatAnthropic
+from postgrest.exceptions import APIError
+from supabase import create_client
+from supabase_auth.errors import AuthError
 
+from chatbot import (
+    answer_with_graph,
+    answer_with_sources,
+    auth_sign_in,
+    auth_sign_out,
+    build_rag_graph,
+    create_gemini_client,
+    format_sources,
+    make_doc_llm,
+)
 
-def make_bytes(image_format, size=(40, 30)):
-    # 연습용 이미지를 메모리에서 만들어 바이트로 돌려줍니다.
-    buffer = io.BytesIO()
-    Image.new("RGB", size, "blue").save(buffer, format=image_format)
-    return buffer.getvalue()
+# (질문, 엄격 비교 여부). 엄격 비교는 두 방식의 상태가 같아야 통과입니다.
+# 엄격하지 않은 질문은 Claude가 매번 다르게 답할 수 있어서 결과만 보여 줍니다.
+CASES = [
+    ("오늘 서울 날씨는 어때요?", True),
+    ("교환은 어떤 경우에 되나요?", True),
+    ("주차장은 있나요?", False),
+    ("제주도는 배송비가 얼마인가요?", False),
+]
 
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
 
-print("[1] 정상 이미지")
-files = [("a.png", make_bytes("PNG")), ("b.jpg", make_bytes("JPEG"))]
-images, problems = check_images(files)
-print(f" 보낼 이미지 {len(images)}장:", [t for _, t in images], "/ 문제", problems)
+gemini = create_gemini_client(secrets["GEMINI_API_KEY"])
+supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
+llm = ChatAnthropic(model="claude-haiku-5-5", api_key=secrets["ANTHROPIC_API_KEY"], max_tokens=1000)
+doc_llm = make_doc_llm(llm)
+graph = build_rag_graph(gemini, supabase, doc_llm)
 
-print("\n[2] 확장자는 .png인데 실제로는 JPEG")
-images, problems = check_images([("fake.png", make_bytes("JPEG"))])
-print(" 종류:", [t for _, t in images], "/ 문제", problems)
+try:
+    print("[1] 로그인 전: 둘 다 no_data여야 합니다")
+    old = answer_with_sources(gemini, supabase, doc_llm, "환불은 며칠 안에 되나요?")
+    new = answer_with_graph(graph, "환불은 며칠 안에 되나요?")
+    print(f" 기존: {old['status']} / 그래프: {new['status']}")
+    passed = 1 if (old["status"] == "no_data" and new["status"] == "no_data") else 0
+    total = 1
 
-print("\n[3] 이미지가 아닌 파일")
-images, problems = check_images([("memo.png", b"hello")])
-print(f" 이미지 {len(images)}장 / 문제", problems)
+    email = input("이메일: ").strip()
+    password = getpass.getpass("비밀번호: ")
+    try:
+        auth_sign_in(supabase, email, password)
+    except AuthError as e:
+        print("로그인에 실패했어요:", e)
+        raise SystemExit(1)
 
-print("\n[4] 지원하지 않는 형식 (BMP)")
-images, problems = check_images([("c.bmp", make_bytes("BMP"))])
-print(f" 이미지 {len(images)}장 / 문제", problems)
+    print("\n[2] 로그인 후: 질문마다 두 방식을 비교")
+    for question, strict in CASES:
+        old = answer_with_sources(gemini, supabase, doc_llm, question)
+        new = answer_with_graph(graph, question)
+        old_sources = format_sources(old["sources"]) or "(없음)"
+        new_sources = format_sources(new["sources"]) or "(없음)"
+        print(f"\n질문: {question}")
+        print(f" 기존:   {old['status']} / 출처 {old_sources} / 토큰 {old['input_tokens']}, {old['output_tokens']}")
+        print(f" 그래프: {new['status']} / 출처 {new_sources} / 토큰 {new['input_tokens']}, {new['output_tokens']}")
+        if strict:
+            total += 1
+            if old["status"] == new["status"]:
+                passed += 1
+                print(" 판정: 통과 (상태 같음)")
+            else:
+                print(" 판정: 실패 (상태 다름)")
+        else:
+            print(" 판정: 참고용 (Claude 답이 매번 다를 수 있어 합격 여부를 매기지 않아요)")
 
-print("\n[5] 파일이 너무 큼")
-images, problems = check_images([("big.png", b"x" * (MAX_IMAGE_BYTES + 1))])
-print(f" 이미지 {len(images)}장 / 문제", problems)
+    print(f"\n엄격 비교 통과: {passed}/{total}")
+except errors.APIError as e:
+    print("Gemini 호출 중 오류가 났어요:", e)
+except anthropic.APIError as e:
+    print("Claude 호출 중 오류가 났어요:", e)
+except APIError as e:
+    print("검색하지 못했어요:", e.message)
 
-print("\n[6] 가로가 너무 긺 (8001x1)")
-images, problems = check_images([("wide.png", make_bytes("PNG", (8001, 1)))])
-print(f" 이미지 {len(images)}장 / 문제", problems)
-
-print("\n[7] 너무 많은 장수 (6장)")
-images, problems = check_images([(f"{n}.png", make_bytes("PNG")) for n in range(6)])
-print(f" 이미지 {len(images)}장 / 문제", problems)
-
-print("\n[8] 정상 1장 + 문제 1장 섞임")
-images, problems = check_images([("ok.png", make_bytes("PNG")), ("bad.png", b"hello")])
-print(f" 이미지 {len(images)}장 / 문제", problems)
-
-print("\n[9] 오류 안내")
-conn = anthropic.APIConnectionError(request=httpx.Request("GET", "http://x"))
-print(" 연결:", describe_api_error(conn))
-print(" 기타:", describe_api_error(ValueError("테스트")))
-
-print("\n[10] 실제 연습용 그림 파일")
-with open("images/sample_bars.png", "rb") as file:
-    real_bytes = file.read()
-images, problems = check_images([("sample_bars.png", real_bytes)])
-print(f" 이미지 {len(images)}장:", [t for _, t in images], "/ 문제", problems)
+auth_sign_out(supabase)
 ```
 
-실제 결과입니다.
+```bash
+python -m scripts.graph_rag_test
+```
+
+**실행 결과**
 
 ```text
-[1] 정상 이미지
- 보낼 이미지 2장: ['image/png', 'image/jpeg'] / 문제 []
+[1] 로그인 전: 둘 다 no_data여야 합니다
+ 기존: no_data / 그래프: no_data
+이메일: (테스트 계정 이메일)
+비밀번호:
 
-[2] 확장자는 .png인데 실제로는 JPEG
- 종류: ['image/jpeg'] / 문제 []
+[2] 로그인 후: 질문마다 두 방식을 비교
 
-[3] 이미지가 아닌 파일
- 이미지 0장 / 문제 ['memo.png: 이미지 파일로 읽을 수 없어요.']
+질문: 오늘 서울 날씨는 어때요?
+ 기존:   low_score / 출처 (없음) / 토큰 0, 0
+ 그래프: low_score / 출처 (없음) / 토큰 0, 0
+ 판정: 통과 (상태 같음)
 
-[4] 지원하지 않는 형식 (BMP)
- 이미지 0장 / 문제 ['c.bmp: 지원하지 않는 형식이에요. (BMP)']
+질문: 교환은 어떤 경우에 되나요?
+ 기존:   ok / 출처 출처: docs/shop_guide.txt #3 / 토큰 1474, 186
+ 그래프: ok / 출처 출처: docs/shop_guide.txt #3 / 토큰 1474, 184
+ 판정: 통과 (상태 같음)
 
-[5] 파일이 너무 큼
- 이미지 0장 / 문제 ['big.png: 파일이 너무 커요. (5.0MB, 최대 5MB)']
+질문: 주차장은 있나요?
+ 기존:   not_found / 출처 (없음) / 토큰 1398, 91
+ 그래프: not_found / 출처 (없음) / 토큰 1398, 91
+ 판정: 참고용 (Claude 답이 매번 다를 수 있어 합격 여부를 매기지 않아요)
 
-[6] 가로가 너무 긺 (8001x1)
- 이미지 0장 / 문제 ['wide.png: 이미지가 너무 커요. (8001x1, 가로세로 각각 8000px 이하)']
+질문: 제주도는 배송비가 얼마인가요?
+ 기존:   ok / 출처 출처: docs/shop_guide.txt #2 / 토큰 1418, 174
+ 그래프: ok / 출처 출처: docs/shop_guide.txt #2 / 토큰 1418, 213
+ 판정: 참고용 (Claude 답이 매번 다를 수 있어 합격 여부를 매기지 않아요)
 
-[7] 너무 많은 장수 (6장)
- 이미지 0장 / 문제 ['이미지는 한 번에 5장까지만 보낼 수 있어요. (지금 6장)']
-
-[8] 정상 1장 + 문제 1장 섞임
- 이미지 1장 / 문제 ['bad.png: 이미지 파일로 읽을 수 없어요.']
-
-[9] 오류 안내
- 연결: 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.
- 기타: 알 수 없는 오류가 났어요: 테스트
-
-[10] 실제 연습용 그림 파일
- 이미지 1장: ['image/png'] / 문제 []
+엄격 비교 통과: 3/3
 ```
 
-- [2]처럼 이름과 실제 형식이 달라도 내용 기준으로 올바른 종류가 나옵니다.
-- [5]의 "5.0MB, 최대 5MB"는 5MB를 바이트 하나 넘긴 경우라 같아 보입니다.
-- [8]에서 정상 파일은 남고 문제 파일만 안내됩니다. 화면은 문제가 하나라도 있으면 Claude를 부르지 않습니다.
+- **입력 토큰**이 네 질문 모두 똑같습니다(1474 / 1398 / 1418). 두 방식이 Claude에게 같은 내용을 보냈다는 뜻입니다.
+- **출력 토큰**은 조금씩 다릅니다(186 vs 184, 174 vs 213). 같은 입력에도 Claude가 문장을 매번 조금 다르게 쓰기 때문이고, 그래프의 문제가 아닙니다.
+- 출력의 `출처 출처: ...`는 `format_sources`가 이미 `출처:`를 붙여 주는데 시험 스크립트가 `출처`를 한 번 더 붙인 것입니다. 시험 출력 모양만 어색할 뿐 동작과는 무관합니다.
 
-`streamlit_app.py`는 이렇게 고쳤습니다.
-
-1. `from chatbot import (...)`에서 `guess_media_type,`를 지우고, `check_images,`(`calculate_cost,` 아래), `describe_api_error,`(`db_save_message,` 아래), `MAX_IMAGE_BYTES,`와 `MAX_IMAGES,`(`personas,` 위)를 추가했습니다.
-2. 이미지 질문 블록을 아래로 교체했습니다.
-
-```python
-# 이미지 질문: 올린 이미지를 Claude가 보고 질문에 답합니다. (이미지는 저장하지 않습니다.)
-if mode == "이미지 질문":
-    st.subheader("이미지 질문")
-    st.caption("그림이나 사진을 올리고 질문하면 Claude가 이미지를 보고 답합니다. 올린 이미지는 저장하지 않아요.")
-    st.caption(
-        f"한 번에 {MAX_IMAGES}장까지, 한 장에 {MAX_IMAGE_BYTES // (1024 * 1024)}MB까지 올릴 수 있어요. "
-        "(PNG, JPEG, GIF, WebP)"
-    )
-
-    uploaded_files = st.file_uploader(
-        "이미지를 올리세요 (여러 장 가능)",
-        type=["png", "jpg", "jpeg", "gif", "webp"],
-        accept_multiple_files=True,
-    )
-
-    for uploaded in uploaded_files:
-        st.image(uploaded, caption=uploaded.name, width=200)
-
-    image_question = st.text_area("이미지에 대해 무엇이 궁금하세요?", height=100)
-
-    if st.button("이미지에 대해 물어보기"):
-        if len(uploaded_files) == 0:
-            st.warning("이미지를 먼저 올려 주세요.")
-        elif image_question.strip() == "":
-            st.warning("질문이 비어 있어요.")
-        else:
-            files = []
-            for uploaded in uploaded_files:
-                files.append((uploaded.name, uploaded.getvalue()))
-
-            images, problems = check_images(files)
-
-            if len(problems) > 0:
-                for problem in problems:
-                    st.warning(problem)
-                st.info("문제를 해결하고 다시 시도해 주세요. 방금 질문은 보내지 않았어요.")
-            else:
-                try:
-                    with st.spinner("이미지를 보는 중이에요..."):
-                        text, in_tokens, out_tokens = ask_about_images(
-                            client, images, image_question.strip()
-                        )
-                except anthropic.APIError as e:
-                    st.error(describe_api_error(e))
-                else:
-                    st.write("**답**")
-                    st.write(text)
-                    st.caption(f"이미지 {len(images)}장, 입력 {in_tokens} Token, 출력 {out_tokens} Token")
-
-    st.stop()
-```
-
-화면 확인 항목입니다. (화면 결과는 이 README에 기록하지 않았습니다.) 시험용 파일(`images/fake.jpg`는 이름만 `.jpg`인 PNG, `images/memo.png`는 글 파일, `images/big.png`는 6MB 가짜 파일)은 시험 후 지웠습니다.
-
-| 해 볼 것                                   | 기대                                                    |
-| ------------------------------------------ | ------------------------------------------------------- |
-| `fake.jpg` 올리고 질문                     | 정상 동작. 이름이 아니라 내용으로 PNG임을 알아냄        |
-| `memo.png` 올리고 질문                     | "이미지 파일로 읽을 수 없어요." 경고. 토큰 표시 없음    |
-| `big.png` 올리고 질문                      | "파일이 너무 커요. (6.0MB, 최대 5MB)" 경고              |
-| `sample_bars.png`와 `memo.png`를 함께 올림 | `memo.png` 경고만 나오고 Claude는 부르지 않음           |
-| 이미지 6장을 한꺼번에 올림                 | "이미지는 한 번에 5장까지만 보낼 수 있어요. (지금 6장)" |
-
-### 질문과 답변
-
-이번 브랜치에서는 별도 질문이 없었습니다. 선택 과목인 39를 진행할지(진행함)와 `run_tool_call` 중복 정의를 지금 정리할지(정리함)를 정한 것이 이번 브랜치의 결정이었습니다.
+---
 
 ### 자주 발생하는 오류
 
-| 증상                                                                  | 원인과 해결                                                                                                                 |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `FileNotFoundError: ... images/sample_bars.png`                       | 그림 만들기(`scripts/make_sample_image.py`)를 먼저 실행하고 프로젝트 최상위 폴더에서 실행합니다.                            |
-| `Claude 호출 중 오류 ... media type ...`                              | `media_type`이 실제 파일 형식과 다릅니다. 이름이 아니라 내용으로 판별하는 `check_images`를 쓰면 막을 수 있습니다.           |
-| `NameError: name 'base64' is not defined`                             | `chatbot.py` 맨 위에 `import base64`를 추가하지 않았습니다.                                                                 |
-| `NameError: name 'io' is not defined` / `name 'Image' is not defined` | `chatbot.py` 맨 위에 `import io`와 `from PIL import Image`를 추가하지 않았습니다.                                           |
-| `ModuleNotFoundError: No module named 'PIL'`                          | Pillow가 없습니다. `pip install pillow`를 실행합니다. (Streamlit과 함께 설치되는 것이 보통입니다.)                          |
-| `ImportError: cannot import name 'check_images'`                      | `chatbot.py` 맨 아래 붙여넣기를 저장했는지, `streamlit_app.py`의 import 수정을 했는지 확인합니다.                           |
-| 화면 목록에 `이미지 질문`이 없음                                      | `streamlit_app.py`의 `st.radio` 목록 수정을 저장했는지, 브라우저를 새로고침했는지 확인합니다. (로그인이 풀리니 다시 로그인) |
-| 이미지가 너무 크다는 API 오류                                         | 우리 제한(5MB, 8000px, 5장)보다 API 한도가 더 느슨합니다. 제한을 넘기지 않았는데 오류가 나면 오류 문장을 확인합니다.        |
+| 증상                                                            | 원인                                                                           | 해결                                                             |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `AttributeError: 'StateGraph' object has no attribute 'invoke'` | `compile()`을 하지 않고 `builder.invoke(...)`를 부름                           | `graph = builder.compile()`로 만든 `graph`에서 `invoke`를 부른다 |
+| `TypeError: can only concatenate list (not "str") to list`      | 쌓기 칸(`Annotated[list, operator.add]`)에 리스트가 아닌 글자를 돌려줌         | `"log": ["A 실행"]`처럼 **리스트로 감싸서** 돌려준다             |
+| `KeyError: 'result'` 같은 칸 이름 오류                          | 노드가 메모판에 없는 칸을 읽음 (`State`에 없거나 `invoke`에 처음 값을 안 넣음) | `State`에 칸을 선언하고, 노드가 읽는 칸은 처음 값을 넣어 준다    |
+| `ValueError: Found edge ending at unknown node ...`             | `add_edge`에 등록하지 않은 노드 이름을 적음                                    | `add_node`의 이름표와 `add_edge`의 이름을 똑같이 맞춘다          |
+| `ImportError` (`draw_ascii()` 호출 시)                          | `draw_ascii()`는 `grandalf` 패키지가 필요함                                    | 이 교재는 `draw_mermaid()`만 사용한다                            |
+| `ModuleNotFoundError: No module named 'chatbot'`                | `chatbot.py`를 가져오는 파일을 `python scripts/파일.py`로 실행함               | `python -m scripts.파일이름`으로 실행한다                        |
+| `requirements.txt`의 마지막 두 줄이 한 줄로 붙음                | 마지막 줄 끝에 줄바꿈이 없었음                                                 | 파일 끝에서 Enter를 먼저 누른 뒤 새 줄을 입력한다                |
+| 붙여 넣은 코드가 `chatbot.py`의 마지막 줄과 한 줄로 붙음        | 마지막 줄 끝에 줄바꿈이 없었음                                                 | `Ctrl + End` 후 Enter를 두 번 누르고 붙여 넣는다                 |
+
+(앞의 여섯 오류는 샌드박스에서 일부러 일으켜 오류 메시지를 확인했습니다. 마지막 두 줄바꿈 함정은 이 단계의 실습 중 실제로 확인한 점검 사항입니다.)
+
+---
 
 ### 확인 문제
 
-1. 이미지를 보낼 때 base64로 바꾸는 이유는 무엇인가요?
-<details><summary>정답</summary>요청은 글자(JSON)로만 보낼 수 있는데 이미지는 바이트 덩어리라서, 바이트를 알파벳과 숫자로 된 글자로 바꿔 보내기 위해서입니다. 크기는 약 1.33배가 됩니다.</details>
+**1.** LangGraph에서 **State**는 무엇인가요?
 
-2. 이미지 블록과 글 블록을 한 메시지에 담을 때 순서는 어떻게 하는 것이 좋은가요?
-<details><summary>정답</summary>이미지 블록을 먼저, 글 블록을 마지막에 둡니다. 문서가 이 구조를 권장합니다.</details>
+<details>
+<summary>정답 보기</summary>
 
-3. 400×300 이미지는 몇 토큰인가요? 계산식과 함께 설명해 보세요.
-<details><summary>정답</summary>가로÷28 올림 × 세로÷28 올림입니다. 15 × 11 = 165토큰입니다.</details>
+모든 노드가 같이 보는 **공유 메모판**입니다. 딕셔너리처럼 칸 이름과 값으로 이루어져 있고, `TypedDict`로 어떤 칸이 있는지 설계합니다.
 
-4. 이미지 종류를 확장자가 아니라 파일 내용으로 판별하는 이유는 무엇인가요?
-<details><summary>정답</summary>확장자는 이름일 뿐이라 글 파일 이름을 `.png`로 바꾸거나 PNG를 `.jpg`로 저장해도 이름은 바뀌지 않기 때문입니다. 파일 내용을 Pillow로 열어 형식을 알아내면 올바른 `media_type`을 보낼 수 있고, 이미지가 아닌 파일은 보내기 전에 걸러 낼 수 있습니다.</details>
+</details>
 
-5. 문제가 있는 이미지가 하나라도 있으면 Claude를 부르지 않는 이유는 무엇인가요?
-<details><summary>정답</summary>문제가 있는 요청을 보내면 API 오류가 나거나, 정상 이미지에 대한 비용만 들고 사용자가 원하지 않은 답이 올 수 있기 때문입니다. 비용이 들기 전에 문제를 알려 주는 것이 더 안전합니다.</details>
+**2.** 노드 함수가 `{"length": 11}`만 돌려주면 State의 `text` 칸은 어떻게 되나요?
 
-6. 올린 이미지를 대화 기록(DB)에 저장하지 않은 이유는 무엇인가요?
-<details><summary>정답</summary>이미지에 개인정보가 들어 있을 수 있고, 기존 DB 설계는 글을 저장하도록 만들어져 있기 때문입니다. 이미지는 그 화면에서 한 번 쓰고 끝냅니다.</details>
+<details>
+<summary>정답 보기</summary>
+
+**그대로 남습니다.** 노드는 바꿀 칸만 돌려주고, 돌려주지 않은 칸은 건드리지 않습니다. 돌려준 칸은 칸에 규칙이 없으면 새 값으로 덮어씁니다.
+
+</details>
+
+**3.** `log: Annotated[list, operator.add]`는 어떤 규칙인가요? 노드는 왜 `["A 실행"]`처럼 리스트로 감싸 돌려줘야 하나요?
+
+<details>
+<summary>정답 보기</summary>
+
+새 값이 오면 **덮어쓰지 않고 기존 값에 더하는(이어 붙이는)** 규칙입니다. 더하는 대상이 리스트라서, 돌려주는 값도 리스트여야 합니다. 글자(`"A 실행"`)를 돌려주면 `TypeError: can only concatenate list (not "str") to list`가 납니다.
+
+</details>
+
+**4.** `compile()`을 하지 않고 `builder.invoke(...)`를 부르면 어떻게 되나요?
+
+<details>
+<summary>정답 보기</summary>
+
+`AttributeError: 'StateGraph' object has no attribute 'invoke'` 오류가 납니다. `invoke`는 `compile()`로 만든 그래프에 있는 기능입니다.
+
+</details>
+
+**5.** Workflow와 Agent는 어떻게 다른가요?
+
+<details>
+<summary>정답 보기</summary>
+
+Workflow는 실행 순서를 **우리 코드가 미리 정해 둔** 흐름이고, Agent는 **LLM이 스스로 다음 단계와 도구 사용을 고르는** 흐름입니다. 이 단계의 그래프는 모두 Workflow이고, Agent는 42단계에서 만듭니다.
+
+</details>
+
+**6.** "주차장은 있나요?"가 `low_score`가 아니라 `not_found`가 된 이유는 무엇인가요?
+
+<details>
+<summary>정답 보기</summary>
+
+1등 점수가 0.619로 기준 0.60을 **넘었기 때문에** Claude까지 갔고, Claude가 자료에 답이 없다고(`found=False`) 판단해 `not_found`가 되었습니다. 점수 기준은 느슨한 바닥선일 뿐이며, 자료에 답이 있는 질문과 없는 질문의 점수 범위가 겹치므로 최종 판단은 Claude의 `found`가 맡습니다.
+
+</details>
+
+---
 
 ### 핵심 정리
 
-- 이미지는 바이트를 base64 글자로 바꿔 `content`의 **이미지 블록**으로 보냅니다. 글 블록은 이미지 뒤에 둡니다.
-- `ask_claude`는 `messages`를 그대로 넘기므로 `content`가 블록 목록이어도 동작합니다. `ask_about_images`로 여러 장도 보냅니다.
-- 이미지 토큰은 가로÷28(올림) × 세로÷28(올림)입니다. 400×300은 165토큰입니다.
-- 보내기 전에 장수(5장), 크기(5MB), 가로세로(8000px), 형식을 검사합니다. 형식은 파일 내용(Pillow)으로 판별합니다.
-- 문제가 하나라도 있으면 Claude를 부르지 않고 안내만 보여 줍니다. API 오류는 `describe_api_error`로 읽기 쉽게 바꿉니다.
-- 이미지는 저장하지 않고, 화면은 기존 모드 패턴(`if mode == ...` + `st.stop()`)으로 추가했습니다.
-- `run_tool_call` 중복 정의를 정리했습니다.
+- Workflow는 **순서를 우리 코드가 정한** 흐름이고, LangGraph는 State, Node, Edge로 그것을 만들고 실행해 준다.
+- 노드는 **바꿀 칸만** 돌려준다. 칸의 기본 규칙은 덮어쓰기이고, `Annotated[list, operator.add]`를 붙이면 쌓는다.
+- `compile()` 후에 `invoke()`로 실행한다. `graph.get_graph().draw_mermaid()`로 순서도 글을 뽑을 수 있다.
+- 노드 안에서 Claude나 검색 같은 기존 함수를 그대로 불러도 된다. 앞 노드의 결과는 메모판을 통해 다음 노드로 넘어간다.
+- 직선 연결에서는 "이미 끝났으면 건너뛰기"를 노드가 스스로 한다. 41단계에서 갈림길 화살표로 바뀐다.
+- 그래프로 바꾼 뒤에도 기존 함수와 상태, 출처가 같은지 **비교 시험**으로 확인한다. Claude의 답 문장은 매번 달라질 수 있어 결과가 고정되는 부분을 엄격하게 비교한다.
 
-참고: [Claude Vision 문서](https://platform.claude.com/docs/en/build-with-claude/vision)
+### 참고 자료
+
+- [LangGraph Graph API 개요 (State, Node, Edge, reducer, compile)](https://docs.langchain.com/oss/python/langgraph/graph-api)
+- [LangGraph: Workflows와 Agents](https://docs.langchain.com/oss/python/langgraph/workflows-agents)
+- [Python 문서: 내장 타입 (dict.update)](https://docs.python.org/3/library/stdtypes.html#dict.update)

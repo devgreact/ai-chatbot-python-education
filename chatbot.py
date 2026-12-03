@@ -12,7 +12,8 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from datetime import datetime as DateTime, timedelta, timezone
 
-from typing import Literal
+from typing import Any, Literal, TypedDict
+from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -839,3 +840,80 @@ def describe_api_error(error):
     if isinstance(error, anthropic.APIStatusError):
         return f"API 오류가 발생했어요. 상태 코드: {error.status_code}"
     return f"알 수 없는 오류가 났어요: {error}"
+
+class RagState(TypedDict):
+    question: str      # 사용자 질문
+    rows: list         # 검색된 조각들
+    doc_answer: Any    # Claude가 만든 구조화 답변 (없으면 None)
+    in_tokens: int     # 입력 토큰
+    out_tokens: int    # 출력 토큰
+    result: Any        # 최종 결과 딕셔너리 (아직 없으면 None)
+
+
+def build_rag_graph(gemini, supabase, doc_llm, top_k=RAG_TOP_K):
+    # RAG 흐름(검색 -> 점수 확인 -> 답변 -> 출처)을 그래프로 만듭니다.
+    # 노드를 이 함수 안에 만들어서 바깥 인자(gemini, supabase, doc_llm)를 그대로 씁니다.
+    # result가 정해지면 뒤 노드는 건너뜁니다. (직선 연결이라서 41단계에서 화살표로 바꿉니다.)
+
+    def search(state):
+        query_vector = embed_texts(gemini, [state["question"]], "RETRIEVAL_QUERY")[0]
+        rows = search_chunks(supabase, query_vector, top_k)
+        if not rows:
+            return {"rows": rows, "result": make_rag_result(MSG_NO_DATA, [], "no_data")}
+        return {"rows": rows}
+
+    def check_score(state):
+        if state["result"] is not None:
+            return {}
+        if state["rows"][0]["similarity"] < MIN_TOP_SIMILARITY:
+            return {"result": make_rag_result(MSG_LOW_SCORE, [], "low_score")}
+        return {}
+
+    def answer(state):
+        if state["result"] is not None:
+            return {}
+        doc_answer, in_tokens, out_tokens, message = ask_with_documents(
+            doc_llm, state["question"], state["rows"]
+        )
+        if doc_answer is None:
+            return {"result": make_rag_result(MSG_ERROR, [], "error", in_tokens, out_tokens)}
+        if not doc_answer.found:
+            return {
+                "result": make_rag_result(doc_answer.answer, [], "not_found", in_tokens, out_tokens)
+            }
+        return {"doc_answer": doc_answer, "in_tokens": in_tokens, "out_tokens": out_tokens}
+
+    def add_sources(state):
+        if state["result"] is not None:
+            return {}
+        picked = pick_source_rows(state["doc_answer"], state["rows"])
+        result = make_rag_result(
+            state["doc_answer"].answer, picked, "ok", state["in_tokens"], state["out_tokens"]
+        )
+        return {"result": result}
+
+    builder = StateGraph(RagState)
+    builder.add_node("search", search)
+    builder.add_node("check_score", check_score)
+    builder.add_node("answer", answer)
+    builder.add_node("add_sources", add_sources)
+    builder.add_edge(START, "search")
+    builder.add_edge("search", "check_score")
+    builder.add_edge("check_score", "answer")
+    builder.add_edge("answer", "add_sources")
+    builder.add_edge("add_sources", END)
+    return builder.compile()
+
+
+def answer_with_graph(graph, question):
+    # build_rag_graph로 만든 그래프에 질문을 넣고 결과를 받습니다.
+    # (돌려주는 값: answer_with_sources와 같은 make_rag_result의 딕셔너리)
+    start = {
+        "question": question,
+        "rows": [],
+        "doc_answer": None,
+        "in_tokens": 0,
+        "out_tokens": 0,
+        "result": None,
+    }
+    return graph.invoke(start)["result"]
