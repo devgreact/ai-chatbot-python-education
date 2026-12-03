@@ -594,3 +594,40 @@ def save_chunks(gemini, supabase, chunks):
         supabase.table("doc_chunks").delete().eq("source", source).execute()
     supabase.table("doc_chunks").insert(rows).execute()
     return len(rows)
+
+RAG_TOP_K = 3
+RAG_BASE_PROMPT = (
+    "당신은 초록상점 안내 도우미입니다. 자료를 바탕으로 짧고 친절하게 답합니다. "
+    "답변 마지막 줄에 근거로 쓴 출처를 (출처: 파일이름 #번호) 형태로 적습니다."
+)
+
+
+def search_chunks(supabase, query_vector, count=RAG_TOP_K):
+    # 질문의 숫자 묶음과 가까운 조각을 count개 찾습니다. (돌려주는 값: 줄 목록)
+    # 로그인한 상태의 supabase를 받아야 합니다.
+    response = supabase.rpc(
+        "match_doc_chunks",
+        {"query_embedding": query_vector, "match_count": count},
+    ).execute()
+    return response.data
+
+
+def build_reference(rows):
+    # 찾은 조각들을 출처가 붙은 참고 자료 글 하나로 합칩니다.
+    parts = []
+    for row in rows:
+        parts.append(f"[출처: {row['source']} #{row['chunk']}]\n{row['content']}")
+    return "\n\n".join(parts)
+
+
+def answer_with_documents(gemini, supabase, claude, question, top_k=RAG_TOP_K):
+    # 문서를 찾아서 근거로 답합니다.
+    # 돌려주는 값: (답변 글, 찾은 조각 목록, 입력 토큰, 출력 토큰)
+    query_vector = embed_texts(gemini, [question], "RETRIEVAL_QUERY")[0]
+    rows = search_chunks(supabase, query_vector, top_k)
+    system_prompt = build_system_prompt(RAG_BASE_PROMPT, reference=build_reference(rows))
+
+    messages = []
+    add_message(messages, "user", question)
+    text, input_tokens, output_tokens = ask_claude(claude, messages, system_prompt)
+    return text, rows, input_tokens, output_tokens
