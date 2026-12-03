@@ -1,250 +1,212 @@
-## 33. Tool Calling
+## 34. 여러 도구와 오류 처리
 
-> 브랜치: `33` / 학습 시간: 4시간
+> 브랜치: `34` / 학습 시간: 4시간
 
 ### 목표
 
-- Tool Calling이 무엇인지 이해합니다. Claude는 함수를 **직접 실행하지 못하고**, "이 도구를 이 값으로 실행해 주세요"라는 **쪽지**를 쓰며, 실행은 **우리 프로그램**이 합니다.
-- 함수를 `@tool`로 **도구**로 만들고, `bind_tools`로 Claude에게 도구 목록을 줍니다.
-- Claude가 쓴 쪽지(`tool_calls`)를 읽고, 도구를 실행하고, 결과를 돌려줘서 **최종 답**까지 받는 한 바퀴를 만듭니다.
-- 한 바퀴를 `chatbot.py`의 함수로 정리하고, 웹 앱에 "도구 사용" 화면을 붙입니다.
-- 없는 도구, 이상한 값, 너무 많은 쪽지가 와도 앱이 멈추지 않는 **안전장치**를 만듭니다.
-- 연습 파일을 `scripts/` 폴더로 정리하고, `python -m scripts.이름` 실행 방법을 익힙니다.
+- 도구 상자를 **5개**로 늘리고(곱하기, 글자 수, 더하기, 나누기, 지금 시각), Claude가 질문에 맞는 도구를 고르게 합니다.
+- Claude가 **한 번에 쪽지를 여러 장** 쓰는 경우를 확인합니다.
+- 앞 결과가 있어야 다음 부탁을 할 수 있는 경우를 위해, 쪽지가 없을 때까지 도는 **여러 바퀴**를 만듭니다.
+- 도구가 **실패했을 때** Claude가 어떻게 설명하는지 확인합니다.
+- 같은 부탁의 반복, 도구 실행 총량, 바퀴 수를 **제한**해서 비용이 끝없이 쌓이지 않게 합니다.
+- 웹 앱의 "도구 사용" 화면에 바퀴 번호와 실패 표시를 보여 줍니다.
 
 ### 핵심 개념
 
-| 개념                                           | 설명                                                                                                                                                                                |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tool Calling                                   | 모델이 도구(함수)를 부를 값을 만들어 내고, 앱이 그 함수를 실행해 결과를 돌려주는 방식입니다. ([LangChain 문서](https://python.langchain.com/docs/concepts/tool_calling))            |
-| 비서와 쪽지 (비유)                             | Claude는 계산기도 시계도 직접 누르지 못하는 **비서**입니다. "계산기로 17×23을 눌러 주세요"라는 **쪽지**를 쓰면 우리 프로그램(주방)이 **진짜 계산**을 하고 결과를 쪽지로 돌려줍니다. |
-| 도구                                           | 이름, 설명, 받는 값이 붙은 함수입니다. 이 이름표를 Claude가 읽고 언제 쓸지 정합니다.                                                                                                |
-| `@tool`                                        | 함수 위에 붙이는 **도구 딱지**(데코레이터)입니다. 함수가 도구로 바뀝니다.                                                                                                           |
-| 함수 설명 `"""..."""`                          | 함수 첫 줄의 설명 글입니다. Claude는 이 설명을 읽고 도구를 고르므로 정확하게 씁니다.                                                                                                |
-| 타입 표시 `a: int`, `-> int`                   | "a는 정수, 결과도 정수"라는 표시입니다. Claude에게 전달되는 설명서의 일부입니다.                                                                                                    |
-| `도구.invoke({...})`                           | 도구를 실행합니다. 값은 `{"이름": 값}` 딕셔너리로 줍니다.                                                                                                                           |
-| `llm.bind_tools([...])`                        | Claude에게 도구 목록을 붙여 줍니다. 붙인 새 모델을 돌려줍니다. ([LangChain 블로그](https://www.blog.langchain.com/tool-calling-with-langchain))                                     |
-| `answer.tool_calls`                            | Claude가 쓴 쪽지 목록입니다. 쪽지가 없으면 `[]`입니다.                                                                                                                              |
-| 쪽지 한 장                                     | `{"name": 도구 이름, "args": 넣을 값, "id": 번호}` 모양의 딕셔너리입니다.                                                                                                           |
-| `HumanMessage(글)`                             | 사람이 한 말을 담는 쪽지입니다.                                                                                                                                                     |
-| `ToolMessage(content=결과, tool_call_id=번호)` | **도구 실행 결과를 돌려주는 쪽지**입니다. `tool_call_id`는 어느 쪽지에 대한 결과인지 짝을 맞추는 번호입니다.                                                                        |
-| `messages` 목록                                | 사람의 말, Claude의 쪽지, 우리의 결과를 **순서대로** 쌓은 대화 목록입니다. Claude는 기억이 없어서 두 번째로 부를 때 이 목록 전체를 다시 보냅니다.                                   |
-| 한 바퀴                                        | Claude 부탁 → 우리 실행 → 결과 돌려주기 → Claude 최종 답입니다. Claude를 **두 번** 부르므로 Token이 더 듭니다.                                                                      |
-| `tools_by_name`                                | 이름으로 도구를 찾는 목록표(딕셔너리)입니다.                                                                                                                                        |
-| `isinstance(값, str)`                          | 값이 글자인지 물어서 `True`/`False`를 줍니다.                                                                                                                                       |
-| `dict.get("이름")`                             | `dict["이름"]`과 같지만 없으면 오류 대신 `None`을 줍니다.                                                                                                                           |
-| `enumerate(목록)`                              | 목록을 돌면서 몇 번째인지(0부터)도 함께 줍니다.                                                                                                                                     |
-| `try: ... except Exception as e:`              | 어떤 오류가 나도 잡아서 `e`에 담습니다.                                                                                                                                             |
-| `status="error"`                               | 결과 쪽지에 "이 실행은 실패했어요" 표시를 붙입니다.                                                                                                                                 |
-| 오류도 결과로 돌려준다                         | 실패해도 결과 쪽지를 만들어 돌려줍니다. Claude는 모든 부탁에 결과를 받아야 하고, 실패 사실을 알면 사용자에게 설명할 수 있습니다.                                                    |
-| `python -m scripts.이름`                       | 파일 경로가 아니라 **이름**으로 찾아 실행합니다. 프로젝트 최상위 폴더부터 찾으므로 루트의 `chatbot.py`를 가져다 쓸 수 있습니다.                                                     |
-| 가짜 Claude (`FakeToolLLM`)                    | `invoke`만 흉내 내는 시험용 클래스입니다. Claude를 부르지 않고 이상한 쪽지를 일부러 만들 수 있습니다.                                                                               |
+| 개념                                    | 설명                                                                                                                                                                                         |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 도구 상자                               | 도구 목록(`tools`)입니다. Claude는 각 도구의 **이름과 설명**을 읽고 질문에 맞는 것을 고릅니다.                                                                                               |
+| 받는 값이 없는 도구                     | `def get_time() -> str:`처럼 괄호가 빈 도구입니다. 쪽지의 값은 `{}`입니다.                                                                                                                   |
+| 한 번에 여러 쪽지                       | 서로 상관없는 일이면 Claude가 한 응답에 쪽지를 **여러 장** 씁니다. ([Claude 문서: 병렬 도구 사용](https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use))          |
+| 앞 결과가 필요한 일                     | `(17+3)×5`는 `17+3`의 결과 `20`을 알아야 곱하기를 부탁할 수 있어서 쪽지가 **한 장씩 차례로** 옵니다.                                                                                         |
+| 여러 바퀴                               | 쪽지 → 실행 → 결과 돌려주기를 **쪽지가 없는 답이 올 때까지** 반복합니다. 이 반복이 뒤에서 배울 에이전트의 기본 원리입니다.                                                                   |
+| 쪽지마다 결과 하나                      | 도구 호출마다 `tool_call_id`가 맞는 `ToolMessage`가 하나씩 있어야 합니다. 빠지면 오류입니다. ([LangChain 문서](https://docs.langchain.com/oss/python/langchain/errors/INVALID_TOOL_RESULTS)) |
+| 실패도 결과로 돌려준다                  | 도구가 실패해도 "실패했어요" 결과 쪽지(`status="error"`)를 돌려주면 Claude가 사용자에게 사정을 설명합니다.                                                                                   |
+| `MAX_ROUNDS`(최대 바퀴 수)              | 바퀴를 무한히 돌지 않게 하는 상한입니다. 대문자 이름은 바꾸지 않는 값(상수)이라는 약속입니다.                                                                                                |
+| `max_total_calls`                       | 질문 하나에 도구를 실행하는 총 횟수의 상한입니다.                                                                                                                                            |
+| 같은 부탁 반복 방지                     | 도구 이름과 값을 이어 붙인 이름표(`key`)를 `seen` 목록표에 기록해서, 이미 실행한 부탁은 다시 실행하지 않고 앞의 결과를 알려 줍니다.                                                          |
+| `as` (별명)                             | `from datetime import datetime as DateTime`처럼 이미 쓰는 이름과 겹치지 않게 별명을 붙입니다.                                                                                                |
+| `timezone(timedelta(hours=9))`          | UTC보다 9시간 빠른 시간대, 즉 한국 시간입니다. 서버는 다른 나라 시간일 수 있어서 한국 시간으로 고정합니다.                                                                                   |
+| `.strftime("%Y-%m-%d %H:%M")`           | 시각을 `2026-12-02 17:24` 같은 글자로 바꿉니다.                                                                                                                                              |
+| `for 번호 in range(1, 6):`              | 번호를 1, 2, 3, 4, 5로 바꿔 가며 반복합니다. (끝 숫자는 포함되지 않습니다.)                                                                                                                  |
+| `break`, `return`                       | `break`는 반복만 끝내고, `return`은 **함수 전체**를 끝냅니다.                                                                                                                                |
+| `finished = False`                      | "정상적으로 끝났는지" 기억하는 표시(깃발)입니다.                                                                                                                                             |
+| `if/elif/else`                          | 위에서부터 조건을 차례로 검사하고 **먼저 맞는 하나만** 실행합니다.                                                                                                                           |
+| `status = "success" if ok else "error"` | `ok`가 `True`면 앞의 값, 아니면 뒤의 값을 고르는 한 줄 `if`입니다.                                                                                                                           |
+| 가짜 Claude                             | `invoke`만 흉내 내는 시험용 클래스입니다. Claude를 부르지 않고 일부러 이상한 행동을 시험합니다.                                                                                              |
 
-### 실습 1. 브랜치 만들기와 파일 정리
+### 실습 1. 브랜치 만들기
 
 ```bash
 git status
-git switch -c 33
+git switch -c 34
 git branch
-ls
 ```
 
 예상 결과:
 
 ```text
-On branch 32
+On branch 33
 nothing to commit, working tree clean
-Switched to a new branch '33'
+Switched to a new branch '34'
   01
   ...
-  32
-* 33
+  33
+* 34
   main
 ```
 
-루트 폴더에 연습 파일이 약 60개 쌓여 있어서, 진짜 파일(`chatbot.py`, `streamlit_app.py`)이 묻혔습니다. 연습 파일을 `scripts/` 폴더로 옮깁니다.
+### 실습 2. 도구 늘리기: `scripts/tool_more.py`
 
-**남기는 파일(루트):** `chatbot.py`, `streamlit_app.py`, `db_chat.py`, `README.md`, `requirements.txt`
-**옮기는 파일:** 나머지 `.py` 전부 → `scripts/`
+도구를 3개 늘려서 5개로 만들고, Claude 없이 직접 실행해 봅니다.
 
-`git mv`를 쓰면 Git이 이동으로 기록해서 파일 내용 기록이 이어집니다.
+`chatbot.py` 위쪽 import에 한 줄을 추가합니다. (`from langchain_core.tools import tool` 바로 위)
 
-```bash
-mkdir scripts
-for f in *.py; do
-  case "$f" in
-    chatbot.py|streamlit_app.py|db_chat.py) ;;
-    *) git mv "$f" scripts/ ;;
-  esac
-done
-ls
+```python
+from datetime import datetime as DateTime, timedelta, timezone
 ```
 
-예상 결과 (루트가 깔끔해집니다):
+`chatbot.py`에서 `tools = [multiply, count_chars]` 줄을 아래로 통째로 바꿉니다. `tools_by_name`을 만드는 `for t in tools:` 반복은 그대로 둡니다.
+
+```python
+@tool
+def add(a: int, b: int) -> int:
+    """두 정수를 더합니다."""
+    return a + b
+
+
+@tool
+def divide(a: float, b: float) -> float:
+    """첫 번째 수를 두 번째 수로 나눕니다."""
+    return a / b
+
+
+@tool
+def get_time() -> str:
+    """지금 한국 시각을 알려 줍니다."""
+    korea = timezone(timedelta(hours=9))
+    return DateTime.now(korea).strftime("%Y-%m-%d %H:%M")
+
+
+tools = [multiply, count_chars, add, divide, get_time]
+```
+
+`divide`에는 일부러 `0` 검사를 넣지 않았습니다. `1 ÷ 0`은 파이썬이 `ZeroDivisionError`를 내고, 브랜치 33의 `run_tool_call`이 그 오류를 **실패 결과**로 바꿔 줍니다.
+
+`scripts/tool_more.py`를 만듭니다.
+
+```python
+# 늘어난 도구 상자를 직접 실행해 보기 (API 호출 없음)
+
+from chatbot import run_tool_call, tools
+
+print("[도구 상자]")
+for t in tools:
+    print(f" - {t.name}: {t.description}")
+
+print("\n[직접 실행]")
+calls = [
+    {"name": "add", "args": {"a": 17, "b": 3}},
+    {"name": "divide", "args": {"a": 10, "b": 4}},
+    {"name": "divide", "args": {"a": 1, "b": 0}},
+    {"name": "get_time", "args": {}},
+]
+for call in calls:
+    result, ok = run_tool_call(call)
+    print(f" {call['name']}({call['args']}) -> {result} / 성공: {ok}")
+```
+
+`chatbot`을 쓰는 파일이라 `-m` 방식으로 실행합니다.
+
+```bash
+python -m scripts.tool_more
+```
+
+예상 결과 (`get_time`의 시각만 실행할 때마다 다르고, 나머지는 제 환경에서 같은 코드를 실행해 확인했습니다.)
 
 ```text
-__pycache__/       chatbot.py  README.md         scripts/
-chat_history.json  db_chat.py  requirements.txt  streamlit_app.py
+[도구 상자]
+ - multiply: 두 정수를 곱합니다.
+ - count_chars: 글자 수를 셉니다. 공백도 한 글자로 셉니다.
+ - add: 두 정수를 더합니다.
+ - divide: 첫 번째 수를 두 번째 수로 나눕니다.
+ - get_time: 지금 한국 시각을 알려 줍니다.
+
+[직접 실행]
+ add({'a': 17, 'b': 3}) -> 20 / 성공: True
+ divide({'a': 10, 'b': 4}) -> 2.5 / 성공: True
+ divide({'a': 1, 'b': 0}) -> 도구를 실행하지 못했어요 (ZeroDivisionError) / 성공: False
+ get_time({}) -> 2026-12-02 17:24 / 성공: True
 ```
 
-코드는 한 줄도 고치지 않았습니다. 대신 **실행 방법**이 바뀝니다. 프로젝트 최상위 폴더에서 실행합니다.
+- 도구가 5개로 늘었고, Claude는 각 도구의 **설명**을 읽고 고릅니다.
+- `1 ÷ 0`은 프로그램이 멈추지 않고 **실패 결과**로 돌아옵니다.
+- 받는 값이 없는 `get_time`은 `args`를 `{}`로 줍니다.
 
-| 파일 종류                                                 | 실행 방법                                                          |
-| --------------------------------------------------------- | ------------------------------------------------------------------ |
-| `from chatbot import ...`가 있는 파일 (대부분)            | `python -m scripts.파일이름` (`.py`는 빼고, 폴더와 파일 사이는 점) |
-| `chatbot`을 안 쓰는 파일 (`claude_hello`, `ui_claude` 등) | `python scripts/파일이름.py`                                       |
-| `ui_demo.py`                                              | `streamlit run scripts/ui_demo.py`                                 |
-| 루트의 `streamlit_app.py`                                 | `streamlit run streamlit_app.py` (그대로)                          |
-
-확인하고 커밋합니다.
-
-```bash
-python -m scripts.ui_safety_test
-python scripts/claude_hello.py
-git add .
-git commit -m "33: 연습 파일을 scripts 폴더로 정리"
-git push -u origin 33
-```
-
-예상 결과: `ui_safety_test`는 브랜치 32와 같은 출력이 나옵니다. `claude_hello.py`는 Claude의 답이 오류 없이 나오면 정상입니다. push 끝에 `branch '33' set up to track 'origin/33'.`가 나옵니다.
-
-**참고:** README 24~32의 실행 명령(`python 파일이름.py`)은 **옛 위치 기준**입니다. 그 섹션의 연습 파일을 실행할 때는 위 표의 방법으로 바꿔서 실행합니다. 브랜치 01~32 자체는 옛 구조 그대로 남아 있습니다.
-
-| 증상                                             | 원인과 해결                                                                                                       |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `ModuleNotFoundError: No module named 'chatbot'` | `python scripts/이름.py`로 실행했습니다. `python -m scripts.이름`으로 실행합니다.                                 |
-| `FileNotFoundError: .streamlit/secrets.toml`     | 프로젝트 최상위 폴더에서 실행해야 합니다.                                                                         |
-| `git mv` 후 `ls`에 파일이 남음                   | 남기는 파일 3개(`chatbot.py`, `streamlit_app.py`, `db_chat.py`)만 남아야 합니다. 명령을 처음부터 다시 확인합니다. |
+| 증상                                              | 원인과 해결                                                            |
+| ------------------------------------------------- | ---------------------------------------------------------------------- |
+| `ImportError: cannot import name 'run_tool_call'` | 브랜치 33의 `chatbot.py`가 아닙니다. `git branch`로 34인지 확인합니다. |
+| `NameError: name 'DateTime' is not defined`       | `chatbot.py` 위쪽 import 줄을 빠뜨렸습니다.                            |
+| `tools` 목록에 새 도구가 안 보임                  | `tools = [...]` 줄을 바꾸지 않았습니다.                                |
+| `ModuleNotFoundError: No module named 'chatbot'`  | `python -m scripts.tool_more`로 실행합니다.                            |
 
 ### 질문과 답변
 
-**Q. 지금 파일이 너무 많다.**
+**Q. (채용 공고 캡처를 보여 주며) 여기서 잠깐 엉뚱한 질문인데, 이거를 보면 UI를 개발할 수 있어야 한다고 하는데 지금 필요한가?**
 
-A. 맞습니다. 루트에 연습 파일이 약 60개 쌓여 있었습니다. 방법은 세 가지였습니다. (A) 앞으로 연습 파일을 하나로 합쳐 늘지 않게 하기, (B) 지난 연습 파일을 지우기, (C) 한 폴더로 옮기기. **C(폴더 이동)**를 선택했고, 폴더 이름은 `scripts`로 했습니다. 이 방법은 코드를 고치지 않고 파일만 옮길 수 있고, 실행 방법만 바뀝니다. (실습 1의 표 참고)
+A. 이 과정에는 필요하지 않습니다. 공고의 세 줄은 PyTorch 모델 설계와 ONNX 추론 최적화, 산업용 비전 AI 프로그램 유지보수, Python GUI(Tkinter, PyQt) 기반 라이브러리와 실행 파일 제작입니다. 이 과정에서 만드는 화면은 Streamlit(웹 브라우저에서 보이는 화면)이고, Tkinter와 PyQt는 컴퓨터에서 직접 실행하는 **데스크톱 프로그램 화면**이라 종류가 다릅니다. 방향도 다릅니다. 공고는 카메라 영상을 분석하는 **비전 AI** 쪽이고, 이 과정은 Claude API로 대화, 도구, 검색, 에이전트를 만드는 **LLM 앱** 쪽입니다. 수강생은 코딩 경험이 없는 일반인이라 Streamlit만으로도 벅차고, 기술 스택을 바꾸는 일이라 승인 없이는 넣지 않습니다. 같은 일자리를 노린다면 이 과정을 마친 뒤 PyTorch와 ONNX 기본, Tkinter 순서로 따로 배우면 됩니다.
 
-**Q. 파일이 늘어도 상관없다. 단계적으로 하는 게 좋다.**
+**Q. ONNX가 뭐지?**
 
-A. 알겠습니다. 이번 브랜치도 단계마다 연습 파일을 따로 만들었고, 새 파일은 모두 `scripts/` 안에 둡니다. 한 파일에 합치면 앞 단계의 코드가 사라져서, 나중에 처음부터 복습할 때 단계를 따라가기 어렵기 때문입니다.
+A. AI 모델을 담는 **공용 파일 형식**입니다. (Open Neural Network Exchange) 워드 문서를 PDF로 바꾸면 어떤 컴퓨터에서든 열리듯, AI 모델의 PDF 같은 것입니다. 모델은 보통 PyTorch 같은 도구로 만들고 **학습**하는데, 공장 장비 PC처럼 가벼워야 하는 곳에서는 PyTorch를 통째로 쓰기 무겁습니다. 그래서 학습이 끝난 모델을 ONNX 파일로 변환해 가볍고 빠른 실행 도구로 돌립니다. 공고의 "추론 최적화"는 다 배운 모델로 현장에서 반복해서 답을 내는 **추론**을 빠르고 가볍게 만드는 일입니다. 우리는 Claude를 API로 부르고 모델은 Anthropic의 서버에서 돌아가므로, 모델 파일을 내 컴퓨터에서 돌릴 때 필요한 ONNX는 이 과정과 거의 관계가 없습니다.
 
-**Q. `python -m scripts.ui_safety_test` 이 명령이 무엇인가?**
+**Q. PyTorch는 뭐지? 좀 이해하기 쉽게 설명해줘.**
 
-A. `scripts` 폴더 안의 `ui_safety_test.py`를 실행하는 명령입니다.
+A. AI 모델을 **직접 만들고 가르치는** 파이썬 도구입니다. 요리에 비유하면 PyTorch는 "요리사를 키우는 주방과 도구 세트", AI 모델은 "요리사", 학습은 "요리 연습", 추론은 "손님에게 내는 요리"입니다. 불량품 사진을 알아맞히는 AI를 만든다면 모델의 뼈대를 만들고, 정상과 불량 사진을 많이 보여 주며 틀리면 조금씩 고치는 과정을 반복(학습)한 뒤, 다 익힌 모델을 ONNX 같은 형식으로 변환해 현장에서 씁니다. 우리 과정은 이미 만들어진 Claude를 **빌려 쓰는** 쪽이라 요리사를 키우지 않고 완성된 요리사에게 주문하는 식당 운영에 가깝습니다. PyTorch는 수학, 많은 자료, 성능 좋은 컴퓨터(GPU)가 필요해서 배우는 범위가 훨씬 넓고, 이 과정에서는 쓰지 않습니다.
 
-| 부분                     | 뜻                                                                                                              |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `python`                 | 파이썬으로 실행합니다.                                                                                          |
-| `-m`                     | 파일 경로가 아니라 **이름**으로 찾아서 실행하라는 옵션입니다.                                                   |
-| `scripts.ui_safety_test` | `scripts` 폴더 안의 `ui_safety_test`입니다. 폴더와 파일 사이는 `/`가 아니라 점(.)이고, `.py`는 붙이지 않습니다. |
+**Q. `python -m scripts.tool_more`를 잘 모르겠어.**
 
-`python scripts/ui_safety_test.py`로 실행하면 파이썬은 `scripts` 폴더 안만 찾습니다. 그런데 이 파일은 `from chatbot import ...`로 **루트 폴더**의 `chatbot.py`를 써야 하니 `ModuleNotFoundError`가 납니다. `-m`으로 실행하면 파이썬이 지금 있는 폴더(프로젝트 최상위 폴더)에서부터 찾아서 `chatbot.py`를 찾습니다. 그래서 코드를 고치지 않고 파일만 옮길 수 있었습니다.
+A. 하는 방법은 세 단계입니다. (1) 터미널을 엽니다. 맨 앞에 `(.venv)`, 맨 끝에 `(34)`가 보여야 합니다. (2) `python -m scripts.tool_more`를 그대로 입력하고 `Enter`를 칩니다. 띄어쓰기는 `python` `-m` `scripts.tool_more` 세 덩어리이고, `scripts`와 `tool_more` 사이는 **점(.)**이며 `.py`는 붙이지 않습니다. (3) 결과가 나옵니다. 이 명령은 `scripts` 폴더의 `tool_more.py`를 **실행하라**는 뜻입니다. `python scripts/tool_more.py`로 쓰면 `chatbot.py`를 못 찾아서 오류가 나므로, `chatbot`을 쓰는 파일은 `python -m scripts.이름`이라고 기억하면 됩니다. (브랜치 33의 질문과 답변에도 같은 설명이 있습니다.)
 
-외우는 규칙: 프로젝트 최상위 폴더에서 실행하고, `chatbot`을 가져다 쓰면 `python -m scripts.이름`, 안 쓰면 `python scripts/이름.py`입니다.
+| 증상                                             | 해결                                                                          |
+| ------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `No module named scripts.tool_more`              | `scripts` 폴더 안에 `tool_more.py`가 없습니다. 파일 이름과 위치를 확인합니다. |
+| `ModuleNotFoundError: No module named 'chatbot'` | `-m`을 빼고 입력했거나 프로젝트 최상위 폴더가 아닙니다.                       |
+| `ImportError: cannot import name ...`            | `chatbot.py`에 이번에 추가한 코드를 넣지 않았거나 저장하지 않았습니다.        |
 
-### 실습 2. 도구 만들기: `scripts/tool_basic.py`
+### 실습 3. 한 번에 쪽지 여러 장: `scripts/tool_many.py`
 
-함수를 `@tool`로 도구로 만들고 직접 불러 봅니다. Claude는 아직 부르지 않습니다.
+Claude에게 도구 5개를 보여 주고, 질문마다 쪽지가 몇 장, 어떤 도구로 오는지 봅니다. 도구는 아직 실행하지 않습니다.
 
-```python
-# 도구(함수)를 @tool로 만들고 직접 불러 보기 (API 호출 없음)
-
-from langchain_core.tools import tool
-
-
-@tool
-def multiply(a: int, b: int) -> int:
-    """두 정수를 곱합니다."""
-    return a * b
-
-
-@tool
-def count_chars(text: str) -> int:
-    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
-    return len(text)
-
-
-print("[도구의 이름표]")
-print("이름:", multiply.name)
-print("설명:", multiply.description)
-print("받는 값:", multiply.args)
-
-print("\n[직접 실행하기]")
-print("17 x 23 =", multiply.invoke({"a": 17, "b": 23}))
-print("글자 수:", count_chars.invoke({"text": "안녕 파이썬"}))
-
-print("\n[잘못된 값을 주면]")
-try:
-    multiply.invoke({"a": "열", "b": 23})
-except Exception as e:
-    print("오류가 났어요:", type(e).__name__)
-```
-
-```bash
-python scripts/tool_basic.py
-```
-
-예상 결과 (Claude를 부르지 않아 항상 같고, 제 환경에서 같은 코드를 실행해 확인했습니다. 설치된 버전에 따라 `받는 값`의 모양이 조금 다를 수 있습니다.)
-
-```text
-[도구의 이름표]
-이름: multiply
-설명: 두 정수를 곱합니다.
-받는 값: {'a': {'title': 'A', 'type': 'integer'}, 'b': {'title': 'B', 'type': 'integer'}}
-
-[직접 실행하기]
-17 x 23 = 391
-글자 수: 6
-
-[잘못된 값을 주면]
-오류가 났어요: ValidationError
-```
-
-- 도구는 **함수에 이름표(이름, 설명, 받는 값)가 붙은 것**입니다. 이 이름표가 다음 실습에서 Claude에게 전달됩니다.
-- 정수가 아닌 `"열"`을 주면 `ValidationError`가 납니다. 브랜치 31에서 본 Pydantic 검사와 같은 원리입니다.
-
-| 증상                                                    | 원인과 해결                                                                        |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `ModuleNotFoundError: No module named 'langchain_core'` | 가상환경이 꺼져 있습니다. `(.venv)`를 확인합니다.                                  |
-| `'StructuredTool' object is not callable`               | 도구는 `multiply(2, 3)`이 아니라 `multiply.invoke({"a": 2, "b": 3})`로 실행합니다. |
-| 설명이 비어 나옴                                        | 함수 첫 줄의 `"""설명"""`이 빠졌습니다.                                            |
-
-### 실습 3. Claude가 쪽지를 쓰게 하기: `scripts/tool_ask.py`
-
-Claude에게 도구를 보여 주고, 도구를 쓰라는 쪽지(`tool_calls`)가 오는지 봅니다. 이 단계에서도 **도구는 실행하지 않습니다.**
+| 질문                                  | 예상되는 쪽지                                      |
+| ------------------------------------- | -------------------------------------------------- |
+| 일이 둘 ("곱하기와 글자 수를 둘 다")  | 한 번에 **2장** (서로 상관없는 일이라 동시에 부탁) |
+| 받는 값이 없는 일 ("지금 몇 시야?")   | `get_time` 1장, 값은 `{}`                          |
+| 앞 결과가 있어야 하는 일 ("(17+3)×5") | 먼저 `add` **1장**만                               |
 
 ```python
-# Claude에게 도구를 보여 주고, 쪽지(tool_calls)가 오는지 보기 (터미널 실습)
+# Claude에게 도구 5개를 보여 주고, 한 번에 쪽지가 몇 장 오는지 보기 (터미널 실습)
 
 import tomllib
 import anthropic
 from langchain_anthropic import ChatAnthropic
-from langchain_core.tools import tool
+from chatbot import make_tool_llm
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
-
-
-@tool
-def multiply(a: int, b: int) -> int:
-    """두 정수를 곱합니다."""
-    return a * b
-
-
-@tool
-def count_chars(text: str) -> int:
-    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
-    return len(text)
-
 
 llm = ChatAnthropic(
     model="claude-haiku-5-5",
     api_key=secrets["ANTHROPIC_API_KEY"],
     max_tokens=1000,
 )
-llm_with_tools = llm.bind_tools([multiply, count_chars])
+tool_llm = make_tool_llm(llm)
 
 questions = [
-    "17 곱하기 23은 얼마야?",
-    "'안녕 파이썬'은 몇 글자야?",
-    "오늘 기분이 어때?",
+    "17 곱하기 23과 '안녕 파이썬'의 글자 수를 알려 줘.",
+    "지금 몇 시야?",
+    "10을 4로 나누면 얼마야?",
+    "(17 + 3) × 5는 얼마야?",
 ]
 
 for question in questions:
@@ -252,265 +214,316 @@ for question in questions:
     print("질문:", question)
 
     try:
-        answer = llm_with_tools.invoke(question)
+        answer = tool_llm.invoke(question)
     except anthropic.APIError as e:
         print("Claude 호출 중 오류가 났어요:", e)
         continue
 
-    print("글로 한 답:", repr(answer.content))
     print("쪽지 개수:", len(answer.tool_calls))
     for call in answer.tool_calls:
-        print(" - 도구:", call["name"], "/ 값:", call["args"], "/ 번호:", call["id"])
+        print(" - 도구:", call["name"], "/ 값:", call["args"])
 ```
 
 ```bash
-python scripts/tool_ask.py
+python -m scripts.tool_many
 ```
 
-예상 결과 (Claude를 실제로 호출하므로 글과 번호는 달라질 수 있습니다. 쪽지의 모양은 제 환경에서 확인했고, 실제 응답은 예상입니다.)
+예상 결과 (Claude를 실제로 호출하므로 달라질 수 있습니다. 도구 5개가 Claude에게 정상적으로 전달되는 것까지는 확인했고, 실제 응답은 예상입니다.)
 
 ```text
-질문: 17 곱하기 23은 얼마야?
-글로 한 답: ''   (또는 짧은 글)
-쪽지 개수: 1
- - 도구: multiply / 값: {'a': 17, 'b': 23} / 번호: toolu_...
+질문: 17 곱하기 23과 '안녕 파이썬'의 글자 수를 알려 줘.
+쪽지 개수: 2
+ - 도구: multiply / 값: {'a': 17, 'b': 23}
+ - 도구: count_chars / 값: {'text': '안녕 파이썬'}
 
-질문: '안녕 파이썬'은 몇 글자야?
+질문: 지금 몇 시야?
 쪽지 개수: 1
- - 도구: count_chars / 값: {'text': '안녕 파이썬'} / 번호: toolu_...
+ - 도구: get_time / 값: {}
 
-질문: 오늘 기분이 어때?
-글로 한 답: '저는 AI라서...' 같은 보통의 답
-쪽지 개수: 0
+질문: 10을 4로 나누면 얼마야?
+쪽지 개수: 1
+ - 도구: divide / 값: {'a': 10, 'b': 4}
+
+질문: (17 + 3) × 5는 얼마야?
+쪽지 개수: 1
+ - 도구: add / 값: {'a': 17, 'b': 3}
 ```
 
-- 질문에 맞는 도구를 Claude가 고릅니다. 고르는 근거는 우리가 쓴 **함수 설명**입니다.
-- 도구가 필요 없는 질문에는 쪽지 없이 글로만 답합니다. 도구를 쓸지는 Claude가 정합니다.
+- 첫 질문은 서로 상관없는 일이라 쪽지가 **2장** 올 수 있습니다.
+- 마지막 질문은 `add`만 오고 `multiply`는 오지 않는 것이 핵심입니다. 곱하기는 `20`이라는 결과를 알아야 부탁할 수 있어서, 이 단계에서는 부탁이 끝까지 이어지지 못합니다. 실습 4에서 해결합니다.
 
-**Q. `391`이라는 계산 결과는 어디에도 없습니다. Claude는 "multiply에 17, 23을 넣어 주세요"라고 요청만 했습니다. 실제 계산은 다음 단계에서 우리가 합니다. 이게 무슨 의미이지?**
+| 증상                                              | 원인과 해결                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------ |
+| `ImportError: cannot import name 'make_tool_llm'` | 브랜치 33 이후의 `chatbot.py`가 아닙니다. 브랜치를 확인합니다.     |
+| `FileNotFoundError: .streamlit/secrets.toml`      | 프로젝트 최상위 폴더에서 실행합니다.                               |
+| 쪽지 개수가 모두 0                                | Claude가 직접 계산해 글로 답한 경우입니다. 한 번 더 실행해 봅니다. |
 
-A. Claude가 계산을 한 것이 아니라 **계산해 달라고 부탁만 했다**는 뜻입니다. 식당으로 비유하면 종업원(Claude)이 주문을 받고 주방(우리 프로그램)에 쪽지를 넘겼는데, 쪽지에는 "17 × 23 계산해 주세요"라고만 적혀 있고 **답은 없습니다.** 화면의 `쪽지 개수: 1`, `도구: multiply / 값: {'a': 17, 'b': 23}`에는 도구 이름과 넣을 값뿐이고, `391`은 어디에도 찍히지 않았습니다. 곱셈을 실제로 실행하는 `multiply` 함수는 이 단계에서 **한 번도 불리지 않았습니다.**
+### 실습 4. 여러 바퀴 돌리기: `scripts/tool_rounds.py`
 
-이렇게 나누는 이유는, Claude는 우리 컴퓨터 안의 함수를 **직접 실행할 수 없고** 글로 요청만 할 수 있기 때문입니다. 그래서 실행은 우리 프로그램이 하고, 무엇을 실행할지도 우리가 정합니다. (정하지 않은 도구는 부를 수 없습니다.) 다음 실습에서 쪽지를 읽고 → 우리가 `multiply.invoke(...)`로 진짜 실행하고 → 결과 `391`을 Claude에게 돌려주면 → Claude가 최종 답을 씁니다.
+`(17 + 3) × 5`는 한 번에 풀 수 없습니다.
 
-| 증상                                         | 원인과 해결                                                                        |
-| -------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `FileNotFoundError: .streamlit/secrets.toml` | 프로젝트 최상위 폴더에서 실행해야 합니다.                                          |
-| `Claude 호출 중 오류가 났어요: ...`          | 키(`ANTHROPIC_API_KEY`), 모델 이름, 인터넷을 확인합니다.                           |
-| 곱셈 질문인데 쪽지 개수가 0                  | Claude가 직접 계산해 글로 답한 경우입니다. 정상일 수 있고, 한 번 더 실행해 봅니다. |
+| 바퀴 | 일어나는 일                                                           |
+| ---- | --------------------------------------------------------------------- |
+| 1    | Claude: "17+3을 계산해 주세요" → 우리: 실행, 결과 `20`                |
+| 2    | Claude: (`20`을 보고) "20×5를 계산해 주세요" → 우리: 실행, 결과 `100` |
+| 3    | Claude: 더 부탁할 게 없음 → **최종 답** "100입니다"                   |
 
-### 실습 4. 한 바퀴 돌리기: `scripts/tool_loop.py`
-
-쪽지대로 **도구를 실제로 실행**하고, 결과를 Claude에게 돌려줘서 **최종 답**까지 받습니다.
-
-대화 목록(`messages`)의 순서가 중요합니다.
-
-```text
-1. 사람이 한 말       (HumanMessage)
-2. Claude의 쪽지      (first, 도구를 불러 달라는 요청)
-3. 우리의 결과 쪽지   (ToolMessage, 결과 391)
-```
-
-이 순서로 다시 Claude에게 보내야 Claude가 흐름을 이해하고 최종 답을 씁니다.
+쪽지가 없는 답이 올 때까지 도는 반복입니다. Claude가 계속 부탁만 하면 비용만 쌓이므로 `MAX_ROUNDS`로 최대 바퀴 수를 정합니다.
 
 ```python
-# 도구를 실제로 실행하고 결과를 돌려줘서 최종 답까지 받기 (한 바퀴, 터미널 실습)
+# 결과를 보고 또 부탁하는 여러 바퀴 돌리기 (터미널 실습)
 
 import tomllib
 import anthropic
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_core.tools import tool
+from chatbot import make_tool_llm, run_tool_call
 
 with open(".streamlit/secrets.toml", "rb") as file:
     secrets = tomllib.load(file)
-
-
-@tool
-def multiply(a: int, b: int) -> int:
-    """두 정수를 곱합니다."""
-    return a * b
-
-
-@tool
-def count_chars(text: str) -> int:
-    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
-    return len(text)
-
-
-tools = [multiply, count_chars]
-tools_by_name = {}
-for t in tools:
-    tools_by_name[t.name] = t
 
 llm = ChatAnthropic(
     model="claude-haiku-5-5",
     api_key=secrets["ANTHROPIC_API_KEY"],
     max_tokens=1000,
 )
-llm_with_tools = llm.bind_tools(tools)
+tool_llm = make_tool_llm(llm)
 
-question = "17 곱하기 23은 얼마야?"
-print("질문:", question)
+MAX_ROUNDS = 5
 
-messages = [HumanMessage(question)]
+questions = [
+    "(17 + 3) × 5는 얼마야?",
+    "17 곱하기 23과 '안녕 파이썬'의 글자 수를 알려 줘.",
+]
 
-try:
-    # 1) Claude가 쪽지를 씁니다.
-    first = llm_with_tools.invoke(messages)
-    messages.append(first)
-    print("\n[1] 쪽지 개수:", len(first.tool_calls))
+for question in questions:
+    print("\n==============================")
+    print("질문:", question)
 
-    # 2) 쪽지대로 우리가 도구를 실행하고, 결과를 쪽지로 돌려줍니다.
-    for call in first.tool_calls:
-        result = tools_by_name[call["name"]].invoke(call["args"])
-        print(f"[2] 실행: {call['name']}({call['args']}) -> {result}")
-        messages.append(ToolMessage(content=str(result), tool_call_id=call["id"]))
+    messages = [HumanMessage(question)]
+    finished = False
 
-    # 3) 결과를 본 Claude가 최종 답을 씁니다.
-    final = llm_with_tools.invoke(messages)
-    print("\n[3] 최종 답:", final.content)
-    print("    (이번에 온 쪽지 개수:", len(final.tool_calls), ")")
-except anthropic.APIError as e:
-    print("Claude 호출 중 오류가 났어요:", e)
+    try:
+        for round_number in range(1, MAX_ROUNDS + 1):
+            reply = tool_llm.invoke(messages)
+            messages.append(reply)
+
+            if len(reply.tool_calls) == 0:
+                print(f"\n[바퀴 {round_number}] 쪽지가 없어요. 이제 최종 답입니다.")
+                print("최종 답:", reply.content)
+                finished = True
+                break
+
+            print(f"\n[바퀴 {round_number}] 쪽지 {len(reply.tool_calls)}장")
+            for call in reply.tool_calls:
+                result, ok = run_tool_call(call)
+                print(f"  실행: {call['name']}({call['args']}) -> {result}")
+                messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
+    except anthropic.APIError as e:
+        print("Claude 호출 중 오류가 났어요:", e)
+        continue
+
+    if not finished:
+        print(f"\n{MAX_ROUNDS}바퀴를 돌아도 끝나지 않아서 멈췄어요.")
 ```
 
 ```bash
-python scripts/tool_loop.py
+python -m scripts.tool_rounds
 ```
 
-예상 결과 (실제 Claude 응답이라 `[3]`의 문장은 달라질 수 있습니다. 흐름은 가짜 Claude로 시험해 확인했고, 실제 응답은 예상입니다.)
+예상 결과 (Claude의 실제 응답이라 문장은 달라질 수 있습니다. 반복 흐름은 가짜 Claude로 시험해 확인했고, 실제 응답은 예상입니다.)
 
 ```text
-질문: 17 곱하기 23은 얼마야?
+질문: (17 + 3) × 5는 얼마야?
 
-[1] 쪽지 개수: 1
-[2] 실행: multiply({'a': 17, 'b': 23}) -> 391
+[바퀴 1] 쪽지 1장
+  실행: add({'a': 17, 'b': 3}) -> 20
 
-[3] 최종 답: 17 × 23 = 391입니다.
-    (이번에 온 쪽지 개수: 0 )
+[바퀴 2] 쪽지 1장
+  실행: multiply({'a': 20, 'b': 5}) -> 100
+
+[바퀴 3] 쪽지가 없어요. 이제 최종 답입니다.
+최종 답: (17 + 3) × 5 = 100입니다.
+
+질문: 17 곱하기 23과 '안녕 파이썬'의 글자 수를 알려 줘.
+
+[바퀴 1] 쪽지 2장
+  실행: multiply({'a': 17, 'b': 23}) -> 391
+  실행: count_chars({'text': '안녕 파이썬'}) -> 6
+
+[바퀴 2] 쪽지가 없어요. 이제 최종 답입니다.
+최종 답: 17 × 23은 391이고, '안녕 파이썬'은 6글자입니다.
 ```
 
-- `[2]`에서 **처음으로 `391`이 나옵니다.** 우리 프로그램의 `multiply`가 진짜 실행된 결과입니다.
-- `[3]`의 최종 답은 Claude가 도구 결과를 보고 쓴 문장입니다. 쪽지가 0장이면 더 부탁할 게 없다는 뜻입니다.
-- Claude를 **두 번** 불렀습니다. (쪽지 받기 1번, 최종 답 1번) 그래서 도구를 쓰면 Token과 비용이 더 듭니다.
+- 첫 질문은 **3바퀴**(쪽지, 쪽지, 최종 답)이고, 두 번째 바퀴의 `multiply`가 첫 번째 바퀴 결과 `20`을 값으로 받았습니다.
+- 둘째 질문은 일이 둘이지만 서로 상관없어서 쪽지 2장이 한 바퀴에 처리됩니다.
+- `messages`는 바퀴마다 계속 쌓입니다. 매번 전체를 다시 보내므로 바퀴가 늘수록 Token이 늘어납니다.
+- 바퀴 수는 Claude가 정해서 실행할 때마다 다를 수 있습니다. Claude가 직접 계산하면 도구 없이 1바퀴에 끝납니다.
 
-**Q. 흐름이 잘 머리에 들어오지 않는다.**
+| 증상                                                              | 원인과 해결                                                                                   |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `BadRequestError ... tool_use ids were found without tool_result` | 한 바퀴의 모든 쪽지에 결과를 돌려줘야 합니다. `messages.append(...)`의 들여쓰기를 확인합니다. |
+| `5바퀴를 돌아도 끝나지 않아서 멈췄어요.`                          | Claude가 계속 도구를 부탁하는 경우입니다. 질문을 바꿔 다시 해 봅니다.                         |
+| `ModuleNotFoundError: No module named 'chatbot'`                  | `python -m scripts.tool_rounds`로 실행합니다.                                                 |
 
-A. 3번 말이 오가는 대화로 생각하면 됩니다. 식당 주문으로 풀면 **손님**은 사용자, **종업원**은 Claude(계산기가 없음), **주방**은 우리 프로그램(`multiply` 계산기가 있음)입니다.
+### 실습 5. 도구가 실패하면: `scripts/tool_fail.py`
 
-| 순서 | 누가                  | 무엇을                                        | 코드                                      |
-| ---- | --------------------- | --------------------------------------------- | ----------------------------------------- |
-| ①    | 종업원(Claude) → 주방 | "계산기로 17×23을 눌러 주세요" 쪽지를 씁니다. | `first = llm_with_tools.invoke(messages)` |
-| ②    | 주방(우리 프로그램)   | 쪽지대로 진짜 계산기를 눌러 `391`을 얻습니다. | `tools_by_name[...].invoke(...)`          |
-| ③    | 주방 → 종업원         | "결과는 391입니다" 쪽지를 돌려줍니다.         | `ToolMessage(...)`                        |
-| ④    | 종업원 → 손님         | 결과를 보고 "391입니다"라고 말합니다.         | `final = llm_with_tools.invoke(messages)` |
+계산기가 "0으로 나눌 수 없음"을 띄웠을 때, 비서(Claude)가 어떻게 반응해야 할까요?
 
-그림으로 보면 이렇습니다.
+| 만약                                    | 결과                                                  |
+| --------------------------------------- | ----------------------------------------------------- |
+| 실패를 숨기고 아무것도 안 돌려줌        | Claude는 결과를 받지 못해 오류로 멈춥니다.            |
+| 프로그램이 멈춤                         | 사용자는 빨간 오류 화면을 봅니다.                     |
+| **"실패했어요"라는 결과 쪽지를 돌려줌** | Claude가 사정을 읽고 사용자에게 쉬운 말로 설명합니다. |
 
-```text
- Claude (종업원)                         우리 프로그램 (주방)
- ┌──────────────────┐
- │ ① 쪽지 쓰기      │
- │ multiply, 17, 23 │ ───────────────▶ ┌──────────────────┐
- └──────────────────┘                  │ ② 도구 실행      │
-                                       │ 17 × 23 = 391    │
-                                       └────────┬─────────┘
-                                                ▼
- ┌──────────────────┐                  ┌──────────────────┐
- │ ④ 최종 답 쓰기   │ ◀─────────────── │ ③ 결과 돌려주기  │
- │ 391입니다        │                  │ ToolMessage: 391 │
- └──────────────────┘                  └──────────────────┘
-```
-
-종업원(Claude)은 두 번 일합니다. 처음에는 부탁 쪽지를 쓰고, 결과를 받은 뒤에는 손님에게 할 말을 씁니다. 그 사이에 계산은 주방이 합니다. 두 번째로 부를 때 Claude는 기억이 없어서 **지금까지의 대화 전체**(`messages` 목록)를 다시 보여 줘야 하고, 그래서 사람의 말, Claude의 쪽지, 우리의 결과를 순서대로 쌓습니다. `tool_call_id`는 쪽지마다 붙은 번호표로, 쪽지가 여러 장일 때 어느 부탁에 대한 결과인지 짝을 맞춥니다.
-
-한 줄 요약: Claude가 부탁하고 → 우리가 실행하고 → 결과를 돌려주면 → Claude가 답합니다.
-
-| 증상                                                              | 원인과 해결                                                                         |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `[1] 쪽지 개수: 0`                                                | Claude가 직접 계산해 답한 경우입니다. 한 번 더 실행해 봅니다.                       |
-| `BadRequestError ... tool_use ids were found without tool_result` | 결과 쪽지를 빠뜨렸거나 `first`를 `messages`에 붙이지 않았습니다. 순서를 확인합니다. |
-| `KeyError: 'multiply'`                                            | `tools_by_name`에 도구가 담기지 않았습니다. `for t in tools:` 부분을 확인합니다.    |
-
-### 실습 5. `chatbot.py`로 정리: `scripts/tool_func_test.py`
-
-한 바퀴를 함수로 정리합니다. 질문 하나만 넣으면 **답, 실행한 도구 기록, Token**이 한 번에 나옵니다.
-
-`chatbot.py` 맨 위 `import` 줄들 사이에 아래 두 줄을 추가합니다. (이미 있어도 중복되어 오류가 나지 않습니다.)
+4단계 코드를 `ask_rounds` 함수로 묶고, 결과 쪽지에 성공/실패 표시(`status`)를 붙입니다.
 
 ```python
+# 도구가 실패했을 때 Claude가 어떻게 말하는지 보기 (터미널 실습)
+
+import tomllib
+import anthropic
+from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_core.tools import tool
-```
+from chatbot import make_tool_llm, run_tool_call, get_message_text
 
-`chatbot.py` 맨 끝에 추가합니다. (이 코드는 실습 7에서 `run_tool_call`이 더해져 최종 모양이 됩니다. 최종 모양은 실습 7에 있습니다.)
+with open(".streamlit/secrets.toml", "rb") as file:
+    secrets = tomllib.load(file)
 
-```python
-@tool
-def multiply(a: int, b: int) -> int:
-    """두 정수를 곱합니다."""
-    return a * b
+llm = ChatAnthropic(
+    model="claude-haiku-5-5",
+    api_key=secrets["ANTHROPIC_API_KEY"],
+    max_tokens=1000,
+)
+tool_llm = make_tool_llm(llm)
 
-
-@tool
-def count_chars(text: str) -> int:
-    """글자 수를 셉니다. 공백도 한 글자로 셉니다."""
-    return len(text)
+MAX_ROUNDS = 5
 
 
-tools = [multiply, count_chars]
-tools_by_name = {}
-for t in tools:
-    tools_by_name[t.name] = t
-
-
-def make_tool_llm(llm):
-    return llm.bind_tools(tools)
-
-
-def get_message_text(message):
-    # Claude의 답이 글자일 수도, 조각 목록일 수도 있어서 글자만 모아 줍니다.
-    if isinstance(message.content, str):
-        return message.content
-
-    texts = []
-    for block in message.content:
-        if isinstance(block, dict) and block.get("type") == "text":
-            texts.append(block["text"])
-    return "".join(texts)
-
-
-def ask_with_tools(tool_llm, question):
-    # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
+def ask_rounds(question):
     messages = [HumanMessage(question)]
 
-    first = tool_llm.invoke(messages)
-    messages.append(first)
-    in_tokens = first.usage_metadata["input_tokens"]
-    out_tokens = first.usage_metadata["output_tokens"]
+    for round_number in range(1, MAX_ROUNDS + 1):
+        reply = tool_llm.invoke(messages)
+        messages.append(reply)
 
-    steps = []
-    if len(first.tool_calls) == 0:
-        return get_message_text(first), steps, in_tokens, out_tokens
+        if len(reply.tool_calls) == 0:
+            print(f"\n[바퀴 {round_number}] 최종 답:", get_message_text(reply))
+            return
 
-    for call in first.tool_calls:
-        result = tools_by_name[call["name"]].invoke(call["args"])
-        steps.append({"name": call["name"], "args": call["args"], "result": result})
-        messages.append(ToolMessage(content=str(result), tool_call_id=call["id"]))
+        print(f"\n[바퀴 {round_number}] 쪽지 {len(reply.tool_calls)}장")
+        for call in reply.tool_calls:
+            result, ok = run_tool_call(call)
+            mark = "성공" if ok else "실패"
+            print(f"  실행: {call['name']}({call['args']}) -> {result} [{mark}]")
 
-    final = tool_llm.invoke(messages)
-    in_tokens = in_tokens + final.usage_metadata["input_tokens"]
-    out_tokens = out_tokens + final.usage_metadata["output_tokens"]
-    return get_message_text(final), steps, in_tokens, out_tokens
+            status = "success" if ok else "error"
+            messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+
+    print(f"\n{MAX_ROUNDS}바퀴를 돌아도 끝나지 않아서 멈췄어요.")
+
+
+questions = [
+    "1을 0으로 나누면 얼마야?",
+    "10을 4로 나눈 값과, 1을 0으로 나눈 값을 둘 다 알려 줘.",
+]
+
+for question in questions:
+    print("\n==============================")
+    print("질문:", question)
+
+    try:
+        ask_rounds(question)
+    except anthropic.APIError as e:
+        print("Claude 호출 중 오류가 났어요:", e)
 ```
 
-Claude의 답은 글자 하나일 수도, 조각 목록(`[{"type": "text", "text": "..."}]`)일 수도 있어서 글자만 뽑아 주는 `get_message_text`를 둡니다. Claude 호출 오류(`anthropic.APIError`)는 함수 안에서 잡지 않고 부르는 쪽이 잡습니다. 지금까지와 같은 방식입니다.
+```bash
+python -m scripts.tool_fail
+```
 
-`scripts/tool_func_test.py`를 만듭니다.
+예상 결과 (Claude의 실제 응답이라 문장과 바퀴 수는 달라질 수 있습니다. 코드의 흐름은 가짜 Claude로 시험해 확인했고, 실제 응답은 예상입니다.)
+
+```text
+질문: 1을 0으로 나누면 얼마야?
+
+[바퀴 1] 쪽지 1장
+  실행: divide({'a': 1, 'b': 0}) -> 도구를 실행하지 못했어요 (ZeroDivisionError) [실패]
+
+[바퀴 2] 최종 답: 0으로는 나눌 수 없어서 계산할 수 없어요.
+
+질문: 10을 4로 나눈 값과, 1을 0으로 나눈 값을 둘 다 알려 줘.
+
+[바퀴 1] 쪽지 2장
+  실행: divide({'a': 10, 'b': 4}) -> 2.5 [성공]
+  실행: divide({'a': 1, 'b': 0}) -> 도구를 실행하지 못했어요 (ZeroDivisionError) [실패]
+
+[바퀴 2] 최종 답: 10 ÷ 4는 2.5이고, 1 ÷ 0은 계산할 수 없어요.
+```
+
+- 실패해도 프로그램이 멈추지 않고 바퀴가 이어집니다.
+- Claude가 실패 쪽지를 읽고 사용자에게 알아듣는 말로 설명합니다.
+- 일부만 실패해도 성공한 부분은 그대로 답합니다.
+- Claude가 실패를 보고 같은 도구를 다시 부탁할 수도 있어서 `MAX_ROUNDS`가 필요합니다.
+
+| 증상                                                 | 원인과 해결                                                |
+| ---------------------------------------------------- | ---------------------------------------------------------- |
+| `ImportError: cannot import name 'get_message_text'` | 브랜치 33의 `chatbot.py`가 아닙니다. 브랜치를 확인합니다.  |
+| `ZeroDivisionError`로 프로그램이 멈춤                | `run_tool_call`을 거치지 않고 도구를 직접 실행했습니다.    |
+| 답이 `[{'type': 'text', ...}]`처럼 보임              | `get_message_text(reply)` 대신 `reply.content`를 썼습니다. |
+
+### 실습 6. `chatbot.py`로 정리와 웹 앱: `scripts/tool_chain_test.py`
+
+여러 바퀴를 `chatbot.py`의 함수로 정리합니다. 돌려주는 값의 모양은 브랜치 33과 같고, 실행 기록에 `"round"`(몇 바퀴째인지)가 추가됩니다.
+
+| 항목          | 브랜치 33                | 브랜치 34                                     |
+| ------------- | ------------------------ | --------------------------------------------- |
+| 바퀴 수       | 1바퀴 고정               | 쪽지가 없을 때까지, 최대 `max_rounds`(기본 5) |
+| 실행 기록     | `name, args, result, ok` | `round, name, args, result, ok`               |
+| 끝나지 않으면 | (해당 없음)              | "N바퀴를 돌아도 끝나지 않아서 멈췄어요."      |
+| Token         | 2번 호출의 합계          | 모든 바퀴의 합계                              |
+
+`chatbot.py`의 `ask_with_tools`를 통째로 지우고 아래로 바꿉니다. (실습 7에서 제한이 더해져 최종 모양이 됩니다. 최종 모양은 실습 7에 있습니다.)
 
 ```python
-# chatbot.py의 도구 함수 테스트 (터미널 실습)
+def ask_with_tools(tool_llm, question, max_rounds=5, max_calls=5):
+    # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
+    messages = [HumanMessage(question)]
+    steps = []
+    in_tokens = 0
+    out_tokens = 0
+
+    for round_number in range(1, max_rounds + 1):
+        reply = tool_llm.invoke(messages)
+        messages.append(reply)
+        in_tokens = in_tokens + reply.usage_metadata["input_tokens"]
+        out_tokens = out_tokens + reply.usage_metadata["output_tokens"]
+
+        if len(reply.tool_calls) == 0:
+            answer = get_message_text(reply)
+            if answer == "":
+                answer = "답을 만들지 못했어요."
+            return answer, steps, in_tokens, out_tokens
+
+        for number, call in enumerate(reply.tool_calls):
+            if number >= max_calls:
+                result, ok = f"한 번에 {max_calls}개까지만 실행해서 이 요청은 건너뛰었어요.", False
+            else:
+                result, ok = run_tool_call(call)
+
+            steps.append(
+                {"round": round_number, "name": call["name"], "args": call["args"], "result": result, "ok": ok}
+            )
+            status = "success" if ok else "error"
+            messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+
+    return f"{max_rounds}바퀴를 돌아도 끝나지 않아서 멈췄어요.", steps, in_tokens, out_tokens
+```
+
+`scripts/tool_chain_test.py`를 만듭니다.
+
+```python
+# chatbot.py의 여러 바퀴 함수 테스트 (터미널 실습)
 
 import tomllib
 import anthropic
@@ -528,8 +541,8 @@ llm = ChatAnthropic(
 tool_llm = make_tool_llm(llm)
 
 questions = [
-    "17 곱하기 23은 얼마야?",
-    "'안녕 파이썬'은 몇 글자야?",
+    "(17 + 3) × 5는 얼마야?",
+    "10을 4로 나눈 값과, 1을 0으로 나눈 값을 둘 다 알려 줘.",
     "오늘 기분이 어때?",
 ]
 
@@ -543,55 +556,37 @@ for question in questions:
         continue
 
     for step in steps:
-        print(f" 도구 실행: {step['name']}({step['args']}) -> {step['result']}")
+        mark = "성공" if step["ok"] else "실패"
+        print(f" 바퀴 {step['round']}: {step['name']}({step['args']}) -> {step['result']} [{mark}]")
     print("답:", answer)
     print(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
 ```
 
-`chatbot`을 쓰는 파일이라 `-m` 방식으로 실행합니다.
-
 ```bash
-python -m scripts.tool_func_test
+python -m scripts.tool_chain_test
 ```
 
-예상 결과 (Claude를 실제로 부르므로 문장과 Token 수는 달라집니다. 함수의 흐름은 가짜 Claude로 시험해 확인했고, 실제 응답은 예상입니다.)
+예상 결과 (Claude를 실제로 부르므로 문장과 Token은 달라질 수 있습니다. 함수의 흐름은 가짜 Claude로 시험해 확인했고, 실제 응답은 예상입니다.)
 
 ```text
-질문: 17 곱하기 23은 얼마야?
- 도구 실행: multiply({'a': 17, 'b': 23}) -> 391
-답: 17 × 23 = 391입니다.
-입력 NNNN Token, 출력 NN Token
+질문: (17 + 3) × 5는 얼마야?
+ 바퀴 1: add({'a': 17, 'b': 3}) -> 20 [성공]
+ 바퀴 2: multiply({'a': 20, 'b': 5}) -> 100 [성공]
+답: (17 + 3) × 5 = 100입니다.
+입력 NNNN Token, 출력 NNN Token
 
-질문: '안녕 파이썬'은 몇 글자야?
- 도구 실행: count_chars({'text': '안녕 파이썬'}) -> 6
-답: '안녕 파이썬'은 6글자입니다.
-입력 NNNN Token, 출력 NN Token
+질문: 10을 4로 나눈 값과, 1을 0으로 나눈 값을 둘 다 알려 줘.
+ 바퀴 1: divide({'a': 10, 'b': 4}) -> 2.5 [성공]
+ 바퀴 1: divide({'a': 1, 'b': 0}) -> 도구를 실행하지 못했어요 (ZeroDivisionError) [실패]
+답: 10 ÷ 4는 2.5이고, 1 ÷ 0은 계산할 수 없어요.
+입력 NNNN Token, 출력 NNN Token
 
 질문: 오늘 기분이 어때?
 답: (보통의 대화 답)
 입력 NNN Token, 출력 NN Token
 ```
 
-계산·글자 수 질문에서만 `도구 실행` 줄이 나옵니다. 도구를 쓴 질문은 Claude를 두 번 불러서 입력 Token이 더 큽니다.
-
-| 증상                                               | 원인과 해결                                              |
-| -------------------------------------------------- | -------------------------------------------------------- |
-| `ImportError: cannot import name 'ask_with_tools'` | `chatbot.py` 끝에 추가하지 않았거나 저장하지 않았습니다. |
-| `NameError: name 'tool' is not defined`            | `chatbot.py` 위쪽 import 두 줄을 빠뜨렸습니다.           |
-| `ModuleNotFoundError: No module named 'chatbot'`   | `python -m scripts.tool_func_test`로 실행합니다.         |
-
-### 실습 6. 웹 앱에 "도구 사용" 화면
-
-사이드바 `화면` 선택지에 **도구 사용**을 추가하고, 질문을 넣으면 실행한 도구 기록과 답을 보여 줍니다. 고친 곳은 4군데입니다.
-
-| 번호 | 위치                                | 내용                                      |
-| ---- | ----------------------------------- | ----------------------------------------- |
-| ①    | `from chatbot import (` 목록        | `ask_with_tools,`와 `make_tool_llm,` 추가 |
-| ②    | `review_llm = ...` 아래             | `tool_llm = make_tool_llm(llm)` 추가      |
-| ③    | `mode = st.radio(...)`              | 선택지에 `"도구 사용"` 추가               |
-| ④    | `if mode == "화면 구성":` 블록 아래 | `if mode == "도구 사용":` 블록 추가       |
-
-실습 7까지 반영한 `streamlit_app.py`의 최종 전체 코드입니다.
+웹 앱에서는 "도구 사용" 블록 안의 실행 기록 표시가 이렇게 바뀝니다. (실습 7까지 반영한 `streamlit_app.py`의 최종 전체 코드입니다.)
 
 ```python
 from langchain_anthropic import ChatAnthropic
@@ -836,10 +831,11 @@ if mode == "도구 사용":
                 else:
                     st.write("**실행한 도구**")
                     for step in steps:
+                        line = f"- 바퀴 {step['round']}: `{step['name']}({step['args']})` → "
                         if step["ok"]:
-                            st.write(f"- `{step['name']}({step['args']})` → {step['result']}")
+                            st.write(line + step["result"])
                         else:
-                            st.write(f"- `{step['name']}({step['args']})` → (실패) {step['result']}")
+                            st.write(line + "(실패) " + step["result"])
 
                 st.write("**답**")
                 st.write(answer)
@@ -946,246 +942,250 @@ streamlit run streamlit_app.py
 
 확인 순서와 예상 결과:
 
-1. 로그인하면 사이드바 `화면` 선택지가 **대화 / 후기 분석 / 화면 구성 / 도구 사용** 네 개로 보입니다.
-2. **도구 사용**을 고르면 소제목, 안내 글, 입력칸, **물어보기** 버튼이 나오고 대화 입력창은 사라집니다.
-3. 입력칸을 비우고 누르면 노란 안내 `질문이 비어 있어요.`가 나옵니다.
-4. `17 곱하기 23은 얼마야?`를 입력하고 누르면 **실행한 도구**에 `multiply({'a': 17, 'b': 23}) → 391`, **답**에 Claude의 문장, 맨 아래에 Token이 나옵니다. (문장은 달라집니다.)
-5. `오늘 기분이 어때?`를 물으면 `이 질문에는 도구를 쓰지 않았어요.`가 나오고 답만 나옵니다.
-6. **대화**로 돌아가면 이전처럼 동작합니다.
+1. 로그인하고 사이드바 `화면`에서 **도구 사용**을 고릅니다.
+2. `(17 + 3) × 5는 얼마야?`를 입력하고 **물어보기**를 누릅니다.
+3. **실행한 도구**에 `바퀴 1: add(...) → 20`, `바퀴 2: multiply(...) → 100`이 나오고 **답**이 나옵니다. (Claude에 따라 바퀴 수는 다를 수 있습니다.)
+4. 입력칸을 비우고 누르면 `질문이 비어 있어요.`가 나옵니다.
+5. **대화**로 돌아가면 이전처럼 동작합니다.
 
-가짜 함수로 화면 전환, 빈 질문 안내, 도구 실행 기록 표시, 실패한 도구 표시, 도구 없는 질문, 오류 처리, 대화로 복귀를 시험해 확인했습니다. 실제 Claude 응답은 요청에 따라 달라집니다.
+가짜 함수로 바퀴 번호와 실패 표시, 빈 질문 안내, 오류 처리, 대화 화면 복귀를 시험해 확인했습니다. 실제 Claude 응답은 확인하지 못했습니다.
 
-| 증상                                               | 원인과 해결                                                  |
-| -------------------------------------------------- | ------------------------------------------------------------ |
-| `ImportError: cannot import name 'ask_with_tools'` | `chatbot.py`에 함수를 추가하지 않았거나 저장하지 않았습니다. |
-| `NameError: name 'tool_llm' is not defined`        | ②의 `tool_llm = make_tool_llm(llm)` 줄이 빠졌습니다.         |
-| 선택지에 `도구 사용`이 없음                        | ③의 `st.radio(...)` 줄을 확인합니다.                         |
-| 도구 사용 화면 아래에 대화창이 같이 보임           | ④ 블록 끝의 `st.stop()`이 빠졌습니다.                        |
+브랜치 33의 `scripts/tool_safety_test.py`를 다시 실행하면 [2]의 `기록:`에 `'round': 1`이 추가로 보입니다. 정상입니다. 실행 기록에 `round` 칸이 생겼기 때문입니다.
 
-### 실습 7. 안전장치: `scripts/tool_safety_test.py`
+| 증상                           | 원인과 해결                                                              |
+| ------------------------------ | ------------------------------------------------------------------------ |
+| `KeyError: 'round'` (웹 앱)    | `chatbot.py`가 옛 `ask_with_tools`입니다. 새 함수로 바꿨는지 확인합니다. |
+| 맨 아래 `return`이 항상 실행됨 | `if len(reply.tool_calls) == 0:` 블록의 `return` 들여쓰기를 확인합니다.  |
+| 웹 앱에 바퀴 번호가 안 보임    | `for step in steps:` 부분을 고치지 않았거나 저장하지 않았습니다.         |
 
-Claude는 대체로 잘 쓰지만 가끔 이런 쪽지를 쓸 수 있습니다. 지금까지의 코드는 모두 오류로 앱이 멈춥니다. 어떻게 처리할지 정해 둡니다.
+### 실습 7. 사용 제한: `scripts/tool_limit_test.py`
 
-| 문제                              | 처리                                                               |
-| --------------------------------- | ------------------------------------------------------------------ |
-| 없는 도구를 부탁함 (`delete_all`) | "알 수 없는 도구예요"라는 **결과 쪽지**를 돌려줍니다.              |
-| 값이 이상함 (`a`에 "열")          | "실행하지 못했어요"라는 결과 쪽지를 돌려줍니다.                    |
-| 쪽지가 너무 많음                  | 한 번에 **5개까지만** 실행하고, 나머지는 건너뛴 사실을 돌려줍니다. |
-| 최종 답이 비어 있음               | "답을 만들지 못했어요"라는 안내를 보여 줍니다.                     |
+Claude가 같은 부탁을 계속 반복하거나 도구를 끝없이 부탁해도 비용이 쌓이지 않게 제한합니다.
 
-핵심은 **오류도 "결과 쪽지"로 돌려준다**는 것입니다. Claude는 모든 부탁 쪽지에 결과를 받아야 하고, 쪽지가 5개를 넘어도 모든 쪽지에 결과 쪽지를 하나씩 만듭니다. 실패했다고 알려 주면 Claude가 사용자에게 사정을 설명할 수 있습니다.
+| 문제                       | 비유                                | 처리                                                            |
+| -------------------------- | ----------------------------------- | --------------------------------------------------------------- |
+| 같은 부탁을 계속 반복함    | "17+3 계산해 주세요"를 매번 또 부탁 | 이미 실행한 부탁이면 **다시 실행하지 않고** 앞의 결과를 알려 줌 |
+| 서로 다른 부탁을 끝없이 함 | 계산기를 수십 번 누르게 함          | 질문 하나에 도구는 **10번까지만** 실행                          |
+| 바퀴를 계속 돎             | 쪽지 주고받기가 끝나지 않음         | 최대 **5바퀴**에서 멈춤 (실습 6)                                |
 
-`chatbot.py`의 `ask_with_tools`를 통째로 지우고 아래 두 함수로 바꿉니다. 이것으로 `chatbot.py`의 도구 부분은 최종 모양이 됩니다. (`multiply`, `count_chars`, `tools_by_name`, `make_tool_llm`, `get_message_text`는 그대로 둡니다.)
+브랜치 33의 "한 바퀴 5장 제한"은 한 바퀴 안의 제한이었고, 이번에는 **바퀴 전체**를 통틀어 제한합니다. 건너뛰는 경우에도 **결과 쪽지는 항상 만듭니다.** 결과가 빠지면 Claude가 오류를 냅니다.
+
+`chatbot.py`의 `ask_with_tools`를 통째로 지우고 아래로 바꿉니다. 이것으로 `chatbot.py`의 도구 부분은 최종 모양이 됩니다. (`multiply`, `count_chars`, `add`, `divide`, `get_time`, `tools`, `tools_by_name`, `make_tool_llm`, `get_message_text`, `run_tool_call`은 그대로 둡니다.)
 
 ```python
-def run_tool_call(call):
-    # 쪽지 한 장을 안전하게 실행합니다. 돌려주는 값: (결과 글자, 성공 여부)
-    tool_obj = tools_by_name.get(call["name"])
-    if tool_obj is None:
-        return f"알 수 없는 도구예요: {call['name']}", False
-
-    try:
-        result = tool_obj.invoke(call["args"])
-    except Exception as e:
-        return f"도구를 실행하지 못했어요 ({type(e).__name__})", False
-
-    return str(result), True
-
-
-def ask_with_tools(tool_llm, question, max_calls=5):
+def ask_with_tools(tool_llm, question, max_rounds=5, max_calls=5, max_total_calls=10):
     # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
     messages = [HumanMessage(question)]
-
-    first = tool_llm.invoke(messages)
-    messages.append(first)
-    in_tokens = first.usage_metadata["input_tokens"]
-    out_tokens = first.usage_metadata["output_tokens"]
-
     steps = []
-    if len(first.tool_calls) == 0:
-        return get_message_text(first), steps, in_tokens, out_tokens
+    in_tokens = 0
+    out_tokens = 0
+    total_calls = 0
+    seen = {}
 
-    for number, call in enumerate(first.tool_calls):
-        if number >= max_calls:
-            result, ok = f"한 번에 {max_calls}개까지만 실행해서 이 요청은 건너뛰었어요.", False
-        else:
-            result, ok = run_tool_call(call)
+    for round_number in range(1, max_rounds + 1):
+        reply = tool_llm.invoke(messages)
+        messages.append(reply)
+        in_tokens = in_tokens + reply.usage_metadata["input_tokens"]
+        out_tokens = out_tokens + reply.usage_metadata["output_tokens"]
 
-        steps.append({"name": call["name"], "args": call["args"], "result": result, "ok": ok})
-        status = "success" if ok else "error"
-        messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+        if len(reply.tool_calls) == 0:
+            answer = get_message_text(reply)
+            if answer == "":
+                answer = "답을 만들지 못했어요."
+            return answer, steps, in_tokens, out_tokens
 
-    final = tool_llm.invoke(messages)
-    in_tokens = in_tokens + final.usage_metadata["input_tokens"]
-    out_tokens = out_tokens + final.usage_metadata["output_tokens"]
+        for number, call in enumerate(reply.tool_calls):
+            key = call["name"] + str(call["args"])
 
-    answer = get_message_text(final)
-    if answer == "":
-        answer = "도구 결과를 받았지만 답을 만들지 못했어요."
-    return answer, steps, in_tokens, out_tokens
+            if number >= max_calls:
+                result, ok = f"한 번에 {max_calls}개까지만 실행해서 이 요청은 건너뛰었어요.", False
+            elif total_calls >= max_total_calls:
+                result, ok = f"도구는 질문 하나에 {max_total_calls}번까지만 실행해서 건너뛰었어요.", False
+            elif key in seen:
+                result, ok = f"같은 요청을 이미 실행했어요. 앞의 결과는 {seen[key]}입니다.", False
+            else:
+                result, ok = run_tool_call(call)
+                total_calls = total_calls + 1
+                if ok:
+                    seen[key] = result
+
+            steps.append(
+                {"round": round_number, "name": call["name"], "args": call["args"], "result": result, "ok": ok}
+            )
+            status = "success" if ok else "error"
+            messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+
+    return f"{max_rounds}바퀴를 돌아도 끝나지 않아서 멈췄어요.", steps, in_tokens, out_tokens
 ```
 
-실행 기록(`steps`)에 `"ok"` 칸이 새로 생겼습니다. 성공이면 `True`입니다. 웹 앱은 실습 6의 최종 코드처럼 실패한 도구를 `(실패)`로 표시합니다.
+- 실패한 실행은 `seen`에 적지 않습니다. 실패한 부탁은 다시 시도할 수 있지만 총 10번 제한이 있어서 무한히 반복되지는 않습니다.
+- `get_time`처럼 부를 때마다 결과가 다른 도구도 같은 값(`{}`)이면 두 번째부터는 앞의 결과를 알려 줍니다. 한 질문 안에서는 같아도 괜찮다고 보고 단순하게 정했습니다.
 
-Claude를 부르지 않고, 쪽지를 일부러 이상하게 쓰는 **가짜 Claude**로 시험합니다. `scripts/tool_safety_test.py`를 만듭니다.
+Claude를 부르지 않고 **일부러 이상하게 행동하는 가짜 Claude**로 시험합니다. `scripts/tool_limit_test.py`를 만듭니다.
 
 ```python
-# 도구 안전장치 시험: Claude를 부르지 않고 가짜 Claude로 시험합니다 (터미널 실습)
+# 도구 사용 제한 시험: Claude를 부르지 않고 가짜 Claude로 시험합니다 (터미널 실습)
 
 from langchain_core.messages import AIMessage
-from chatbot import ask_with_tools, run_tool_call
+from chatbot import ask_with_tools
 
-print("[1] 도구 한 장씩 실행해 보기")
-cases = [
-    {"name": "multiply", "args": {"a": 17, "b": 23}},
-    {"name": "delete_all", "args": {}},
-    {"name": "multiply", "args": {"a": "열", "b": 23}},
-]
-for call in cases:
-    result, ok = run_tool_call(call)
-    print(f" {call['name']}({call['args']}) -> {result} / 성공: {ok}")
+USAGE = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
 
 
-class FakeToolLLM:
-    # Claude인 척하는 가짜입니다. 처음에는 정해 둔 쪽지를 쓰고, 결과를 받으면 짧게 답합니다.
-    def __init__(self, calls):
-        self.calls = calls
-
+class RepeatLLM:
+    # 매 바퀴마다 똑같은 부탁만 하는 가짜입니다.
     def invoke(self, messages):
-        usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+        call = {"name": "add", "args": {"a": 1, "b": 2}, "id": f"r{len(messages)}"}
+        return AIMessage(content="", tool_calls=[call], usage_metadata=USAGE)
+
+
+class ManyLLM:
+    # 매 바퀴마다 서로 다른 부탁을 4장씩 하는 가짜입니다.
+    def invoke(self, messages):
+        calls = []
+        for number in range(4):
+            calls.append({"name": "multiply", "args": {"a": len(messages), "b": number}, "id": f"m{len(messages)}-{number}"})
+        return AIMessage(content="", tool_calls=calls, usage_metadata=USAGE)
+
+
+class OnceLLM:
+    # 도구를 한 번만 부탁하고, 결과를 받으면 답하는 정상적인 가짜입니다.
+    def invoke(self, messages):
         if len(messages) == 1:
-            return AIMessage(content="", tool_calls=self.calls, usage_metadata=usage)
+            call = {"name": "add", "args": {"a": 17, "b": 3}, "id": "o1"}
+            return AIMessage(content="", tool_calls=[call], usage_metadata=USAGE)
+        return AIMessage(content=f"답은 {messages[-1].content}입니다.", usage_metadata=USAGE)
 
-        last = messages[-1]
-        return AIMessage(content=f"마지막 결과: {last.content} ({last.status})", usage_metadata=usage)
 
-
-print("\n[2] 없는 도구를 부탁하는 가짜 Claude")
-fake = FakeToolLLM([{"name": "delete_all", "args": {}, "id": "t1"}])
-answer, steps, _, _ = ask_with_tools(fake, "아무거나")
+print("[1] 같은 부탁만 반복하는 가짜 Claude")
+answer, steps, _, _ = ask_with_tools(RepeatLLM(), "아무거나")
 print("답:", answer)
-print("기록:", steps)
+print("실제로 실행한 횟수:", len([s for s in steps if s["ok"]]), "/ 전체 부탁:", len(steps))
+print("두 번째 결과:", steps[1]["result"])
 
-print("\n[3] 쪽지를 7장 쓰는 가짜 Claude (한 번에 5개까지만)")
-calls = []
-for number in range(7):
-    calls.append({"name": "multiply", "args": {"a": number, "b": 2}, "id": f"t{number}"})
-fake = FakeToolLLM(calls)
-answer, steps, _, _ = ask_with_tools(fake, "아무거나")
-print("실행 성공 개수:", len([s for s in steps if s["ok"]]))
-print("건너뜀:", [s["result"] for s in steps if not s["ok"]])
+print("\n[2] 서로 다른 부탁을 계속하는 가짜 Claude (질문 하나에 10번까지)")
+answer, steps, _, _ = ask_with_tools(ManyLLM(), "아무거나")
+print("답:", answer)
+print("실제로 실행한 횟수:", len([s for s in steps if s["ok"]]), "/ 전체 부탁:", len(steps))
+print("건너뜀 이유:", steps[-1]["result"])
+
+print("\n[3] 정상적인 경우는 영향이 없어요")
+answer, steps, _, _ = ask_with_tools(OnceLLM(), "아무거나")
+print("답:", answer)
+print("실행:", [(s["name"], s["result"]) for s in steps])
 ```
 
 ```bash
+python -m scripts.tool_limit_test
 python -m scripts.tool_safety_test
-python -m scripts.tool_func_test
+python -m scripts.tool_chain_test
 ```
 
-예상 결과 (`tool_safety_test`는 Claude를 부르지 않아 항상 같고, 같은 코드를 실행해 확인했습니다.)
+예상 결과 (`tool_limit_test`는 Claude를 부르지 않아 항상 같고, 같은 코드를 실행해 확인했습니다.)
 
 ```text
-[1] 도구 한 장씩 실행해 보기
- multiply({'a': 17, 'b': 23}) -> 391 / 성공: True
- delete_all({}) -> 알 수 없는 도구예요: delete_all / 성공: False
- multiply({'a': '열', 'b': 23}) -> 도구를 실행하지 못했어요 (ValidationError) / 성공: False
+[1] 같은 부탁만 반복하는 가짜 Claude
+답: 5바퀴를 돌아도 끝나지 않아서 멈췄어요.
+실제로 실행한 횟수: 1 / 전체 부탁: 5
+두 번째 결과: 같은 요청을 이미 실행했어요. 앞의 결과는 3입니다.
 
-[2] 없는 도구를 부탁하는 가짜 Claude
-답: 마지막 결과: 알 수 없는 도구예요: delete_all (error)
-기록: [{'name': 'delete_all', 'args': {}, 'result': '알 수 없는 도구예요: delete_all', 'ok': False}]
+[2] 서로 다른 부탁을 계속하는 가짜 Claude (질문 하나에 10번까지)
+답: 5바퀴를 돌아도 끝나지 않아서 멈췄어요.
+실제로 실행한 횟수: 10 / 전체 부탁: 20
+건너뜀 이유: 도구는 질문 하나에 10번까지만 실행해서 건너뛰었어요.
 
-[3] 쪽지를 7장 쓰는 가짜 Claude (한 번에 5개까지만)
-실행 성공 개수: 5
-건너뜀: ['한 번에 5개까지만 실행해서 이 요청은 건너뛰었어요.', '한 번에 5개까지만 실행해서 이 요청은 건너뛰었어요.']
+[3] 정상적인 경우는 영향이 없어요
+답: 답은 20입니다.
+실행: [('add', '20')]
 ```
 
-두 번째 명령(`tool_func_test`)은 실제 Claude를 부르는 실습 5의 테스트라서, 안전장치를 넣은 뒤에도 **여전히 잘 되는지** 확인하는 용도입니다.
+- [1]에서 같은 부탁 5번 중 **1번만** 실제로 실행되고, 나머지는 앞의 결과를 알려 주고 건너뜁니다.
+- [2]에서 부탁은 20번 왔지만 **10번까지만** 실행됩니다.
+- [3]에서 정상적인 질문은 아무 영향이 없습니다.
+- 두 번째, 세 번째 명령은 이전 단계의 테스트가 여전히 되는지 확인하는 용도입니다.
 
-- [1]에서 오류가 나도 프로그램이 멈추지 않고 결과 글자로 돌아옵니다.
-- [2]의 `(error)`는 결과 쪽지에 붙인 `status="error"` 표시입니다.
-- [3]에서 7개 중 5개만 실행되고 2개는 건너뛴 이유가 기록됩니다.
-
-| 증상                                              | 원인과 해결                                                                    |
-| ------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `ImportError: cannot import name 'run_tool_call'` | 두 함수를 넣지 않았거나 저장하지 않았습니다.                                   |
-| `KeyError: 'ok'` (웹 앱)                          | `chatbot.py`가 옛 `ask_with_tools`입니다. 실습 7의 코드로 바꿨는지 확인합니다. |
-| `[3]`에서 성공 개수가 7                           | `if number >= max_calls:` 부분을 확인합니다.                                   |
+| 증상                                                              | 원인과 해결                                                                                     |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `[1]`에서 실행 횟수가 5                                           | `elif key in seen:` 부분이나 `seen[key] = result`를 빠뜨렸습니다.                               |
+| `[2]`에서 실행 횟수가 20                                          | `elif total_calls >= max_total_calls:` 부분이나 `total_calls = total_calls + 1`을 빠뜨렸습니다. |
+| `NameError: name 'seen' is not defined`                           | `seen = {}` 줄이 함수 위쪽에 없습니다.                                                          |
+| `BadRequestError ... tool_use ids were found without tool_result` | `steps.append(...)`와 `messages.append(...)`가 `for` 안에 들여쓰기로 들어 있는지 확인합니다.    |
 
 ### 자주 발생하는 오류
 
 | 증상                                                              | 원인과 해결                                                                                                                   |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `ModuleNotFoundError: No module named 'chatbot'`                  | `scripts/`의 파일을 `python scripts/이름.py`로 실행했습니다. `chatbot`을 쓰는 파일은 `python -m scripts.이름`으로 실행합니다. |
-| `'StructuredTool' object is not callable`                         | 도구는 `multiply(2, 3)`이 아니라 `multiply.invoke({"a": 2, "b": 3})`로 실행합니다.                                            |
+| `NameError: name 'DateTime' is not defined`                       | `chatbot.py` 위쪽에 `from datetime import datetime as DateTime, timedelta, timezone`이 없습니다.                              |
+| `BadRequestError ... tool_use ids were found without tool_result` | 한 바퀴의 모든 쪽지에 결과를 돌려주지 않았거나, Claude의 쪽지(`reply`)를 `messages`에 붙이지 않았습니다.                      |
+| `ZeroDivisionError`로 프로그램이 멈춤                             | `run_tool_call`을 거치지 않고 도구를 직접 실행했습니다.                                                                       |
+| `5바퀴를 돌아도 끝나지 않아서 멈췄어요.`                          | Claude가 계속 도구를 부탁했습니다. 정상 처리된 안내입니다. 질문을 바꾸거나 `max_rounds`를 확인합니다.                         |
+| `KeyError: 'round'`                                               | `ask_with_tools`가 옛 모양입니다. 실행 기록에 `"round"` 칸이 있는지 확인합니다.                                               |
 | 곱셈 질문인데 쪽지가 0장                                          | Claude가 직접 계산해 답했습니다. 정상일 수 있습니다.                                                                          |
-| `BadRequestError ... tool_use ids were found without tool_result` | 모든 쪽지에 결과 쪽지를 돌려주지 않았거나, Claude의 쪽지(`first`)를 `messages`에 붙이지 않았습니다.                           |
-| `KeyError: 'delete_all'` 같은 오류                                | 없는 도구를 `[...]`로 바로 찾았습니다. `.get(...)`으로 찾고 `None`이면 오류 결과를 돌려줍니다.                                |
-| `ValidationError` (도구 실행 중)                                  | Claude가 보낸 값이 타입과 맞지 않습니다. `try/except`로 잡아서 오류 결과로 돌려줍니다.                                        |
-| `NameError: name 'tool' is not defined`                           | `chatbot.py` 위쪽에 `from langchain_core.tools import tool`이 없습니다.                                                       |
-| `KeyError: 'ok'`                                                  | `ask_with_tools`가 옛 모양입니다. `steps`에 `"ok"` 칸이 있는지 확인합니다.                                                    |
+| 답이 `[{'type': 'text', ...}]`처럼 보임                           | `reply.content` 대신 `get_message_text(reply)`를 씁니다.                                                                      |
 | `FileNotFoundError: .streamlit/secrets.toml`                      | 프로젝트 최상위 폴더에서 실행해야 합니다.                                                                                     |
 
 ### 확인 문제
 
-**문제 1.** Tool Calling에서 Claude는 무엇을 하고, 우리 프로그램은 무엇을 합니까?
+**문제 1.** `(17 + 3) × 5` 같은 질문에서 쪽지가 한 장씩 차례로 오는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Claude는 **어떤 도구를 어떤 값으로 실행해 달라는 쪽지**(`tool_calls`)를 씁니다. 실제로 도구(함수)를 **실행하는 것은 우리 프로그램**입니다. Claude는 우리 컴퓨터 안의 함수를 직접 실행할 수 없습니다. 그래서 무엇을 실행할지도 우리가 통제할 수 있습니다.
+곱하기는 `17 + 3`의 **결과(20)를 알아야** 부탁할 수 있기 때문입니다. 앞 결과가 필요한 일은 한 바퀴에 한 장씩, 서로 상관없는 일은 한 바퀴에 여러 장이 올 수 있습니다.
 
 </details>
 
-**문제 2.** Claude가 도구를 고를 때 근거로 삼는 것은 무엇입니까?
+**문제 2.** 여러 바퀴 반복은 언제 끝납니까?
 
 <details>
 <summary>정답 보기</summary>
 
-도구의 **이름, 함수 설명(`"""..."""`), 받는 값의 타입 표시**입니다. 그래서 설명을 정확하게 써야 합니다.
+Claude가 **쪽지 없는 답**을 보낼 때 끝납니다. 계속 부탁만 하는 경우를 막기 위해 최대 바퀴 수(`max_rounds`, 기본 5)도 정해 두며, 그 바퀴를 다 돌고도 끝나지 않으면 "N바퀴를 돌아도 끝나지 않아서 멈췄어요."라고 알려 줍니다.
 
 </details>
 
-**문제 3.** 도구를 실행한 뒤에 Claude를 한 번 더 부르는 이유는 무엇입니까?
+**문제 3.** 도구가 실패했을 때 오류로 멈추지 않고 "실패했어요" 결과를 Claude에게 돌려주는 이유는 무엇입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-Claude의 첫 응답은 "도구를 실행해 주세요"라는 쪽지일 뿐 사용자에게 할 최종 답이 아닙니다. 도구 **결과를 `ToolMessage`로 돌려줘야** Claude가 그 결과를 보고 최종 답을 씁니다. Claude는 기억이 없으므로 이때 지금까지의 대화 목록(사람의 말, Claude의 쪽지, 결과 쪽지)을 순서대로 다시 보냅니다.
+Claude는 모든 부탁 쪽지에 결과를 받아야 하고, 결과가 빠지면 오류가 납니다. 실패했다는 사실을 결과로 알려 주면(`status="error"`) Claude가 사정을 읽고 사용자에게 알아듣는 말로 설명할 수 있고, 일부만 실패해도 성공한 부분은 그대로 답할 수 있습니다.
 
 </details>
 
-**문제 4.** `ToolMessage`의 `tool_call_id`는 왜 필요합니까?
+**문제 4.** 같은 부탁의 반복을 막기 위해 `seen`과 `key`는 어떻게 쓰입니까?
 
 <details>
 <summary>정답 보기</summary>
 
-쪽지가 여러 장일 때 **어느 부탁에 대한 결과인지 짝을 맞추기** 위해서입니다. 부탁 쪽지의 `id`를 결과 쪽지에 똑같이 적습니다. 결과가 빠진 부탁이 있으면 Claude가 오류를 냅니다.
+`key`는 도구 이름과 값을 이어 붙인 **부탁의 이름표**입니다. 도구를 실행해 성공하면 `seen[key]`에 결과를 적어 두고, 같은 이름표의 부탁이 다시 오면 실행하지 않고 "같은 요청을 이미 실행했어요. 앞의 결과는 ...입니다."라고 돌려줍니다.
 
 </details>
 
-**문제 5.** 없는 도구나 이상한 값이 와도 앱이 멈추지 않게 하려면 어떻게 합니까?
+**문제 5.** `max_rounds`와 `max_total_calls`는 각각 무엇을 제한합니까?
 
 <details>
 <summary>정답 보기</summary>
 
-`tools_by_name.get(...)`으로 도구를 찾고 없으면 "알 수 없는 도구예요"를 결과로 돌려줍니다. 실행은 `try/except`로 감싸서 오류가 나도 "실행하지 못했어요"를 결과로 돌려줍니다. 두 경우 모두 **오류도 결과 쪽지로 돌려주고**(`status="error"`), 앱은 계속 진행합니다.
+`max_rounds`는 쪽지와 결과를 주고받는 **바퀴 수**를, `max_total_calls`는 질문 하나에서 도구를 **실제로 실행하는 총 횟수**를 제한합니다. 한 바퀴에 쪽지가 많이 오는 경우에는 `max_calls`(한 바퀴 안에서 실행할 수 있는 최대 쪽지 수)가 제한합니다. 모두 비용이 끝없이 쌓이는 것을 막습니다.
 
 </details>
 
-**문제 6.** `python -m scripts.tool_func_test`로 실행해야 하고 `python scripts/tool_func_test.py`로는 안 되는 이유는 무엇입니까?
+**문제 6.** `break`와 `return`은 어떻게 다릅니까?
 
 <details>
 <summary>정답 보기</summary>
 
-이 파일이 루트 폴더의 `chatbot.py`를 `from chatbot import ...`로 가져다 쓰기 때문입니다. `python scripts/...`로 실행하면 파이썬은 `scripts` 폴더 안만 찾아서 `chatbot`을 못 찾습니다. `-m`으로 실행하면 프로젝트 최상위 폴더부터 찾아서 `chatbot.py`를 찾을 수 있습니다.
+`break`는 **반복만** 끝내고 그 아래 코드를 이어서 실행합니다. `return`은 **함수 전체**를 끝내고 값을 돌려줍니다. 이번 `ask_with_tools`는 쪽지 없는 답이 오면 `return`으로 바로 끝내고, 바퀴를 다 돌면 반복이 끝난 뒤 맨 아래 `return`이 실행됩니다.
 
 </details>
 
 ### 핵심 정리
 
-- Tool Calling은 Claude가 함수를 직접 실행하는 것이 아니라 **실행해 달라는 쪽지를 쓰고, 우리 프로그램이 실행하는** 방식입니다.
-- 함수는 `@tool`로 도구가 되고, 이름·설명·타입이 Claude에게 전달됩니다. `bind_tools`로 도구 목록을 붙입니다.
-- 한 바퀴는 **Claude 부탁 → 우리 실행 → 결과 돌려주기 → Claude 최종 답**이고, Claude를 두 번 부르므로 Token이 더 듭니다.
-- 대화 목록(`messages`)은 사람의 말, Claude의 쪽지, 결과 쪽지를 **순서대로** 쌓고, `tool_call_id`로 부탁과 결과의 짝을 맞춥니다.
-- Claude가 쓴 쪽지는 믿지 않고 **검증**합니다. 없는 도구, 이상한 값, 너무 많은 쪽지가 와도 오류도 결과 쪽지로 돌려줘서 앱이 멈추지 않게 합니다.
-- 연습 파일은 `scripts/`에 모읍니다. `chatbot`을 쓰는 파일은 `python -m scripts.이름`으로 실행합니다.
-- 다음 브랜치(34)는 여러 도구와 오류 처리입니다.
+- Claude는 질문에 맞는 도구를 **이름과 설명**을 읽고 고릅니다. 서로 상관없는 일은 한 번에 여러 쪽지, 앞 결과가 필요한 일은 차례로 한 장씩 보냅니다.
+- 쪽지가 없는 답이 올 때까지 도는 **여러 바퀴** 반복이 에이전트의 기본 원리입니다.
+- 도구가 실패해도 **실패 결과를 돌려주면** Claude가 사용자에게 설명합니다. 쪽지마다 결과는 반드시 하나씩 돌려줍니다.
+- Claude의 부탁은 믿지 않고 **제한**합니다. 최대 바퀴 수, 질문 하나당 총 실행 횟수, 한 바퀴 안의 쪽지 수, 같은 부탁의 반복을 막아서 비용이 끝없이 쌓이지 않게 합니다.
+- Claude를 부르지 않고 일부러 이상하게 행동하는 **가짜 Claude**로 안전장치를 시험할 수 있습니다.
+- 다음 브랜치(35)는 RAG의 개념과 문서 로드, 분할입니다.

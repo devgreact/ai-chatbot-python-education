@@ -1,4 +1,5 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
+from datetime import datetime as DateTime, timedelta, timezone
 
 from typing import Literal
 from pydantic import BaseModel, Field
@@ -388,7 +389,27 @@ def count_chars(text: str) -> int:
     return len(text)
 
 
-tools = [multiply, count_chars]
+@tool
+def add(a: int, b: int) -> int:
+    """두 정수를 더합니다."""
+    return a + b
+
+
+@tool
+def divide(a: float, b: float) -> float:
+    """첫 번째 수를 두 번째 수로 나눕니다."""
+    return a / b
+
+
+@tool
+def get_time() -> str:
+    """지금 한국 시각을 알려 줍니다."""
+    korea = timezone(timedelta(hours=9))
+    return DateTime.now(korea).strftime("%Y-%m-%d %H:%M")
+
+
+tools = [multiply, count_chars, add, divide, get_time]
+
 tools_by_name = {}
 for t in tools:
     tools_by_name[t.name] = t
@@ -434,36 +455,46 @@ def run_tool_call(call):
         return f"도구를 실행하지 못했어요 ({type(e).__name__})", False
 
     return str(result), True
-
-
-def ask_with_tools(tool_llm, question, max_calls=5):
+def ask_with_tools(tool_llm, question, max_rounds=5, max_calls=5, max_total_calls=10):
     # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
     messages = [HumanMessage(question)]
-
-    first = tool_llm.invoke(messages)
-    messages.append(first)
-    in_tokens = first.usage_metadata["input_tokens"]
-    out_tokens = first.usage_metadata["output_tokens"]
-
     steps = []
-    if len(first.tool_calls) == 0:
-        return get_message_text(first), steps, in_tokens, out_tokens
+    in_tokens = 0
+    out_tokens = 0
+    total_calls = 0
+    seen = {}
 
-    for number, call in enumerate(first.tool_calls):
-        if number >= max_calls:
-            result, ok = f"한 번에 {max_calls}개까지만 실행해서 이 요청은 건너뛰었어요.", False
-        else:
-            result, ok = run_tool_call(call)
+    for round_number in range(1, max_rounds + 1):
+        reply = tool_llm.invoke(messages)
+        messages.append(reply)
+        in_tokens = in_tokens + reply.usage_metadata["input_tokens"]
+        out_tokens = out_tokens + reply.usage_metadata["output_tokens"]
 
-        steps.append({"name": call["name"], "args": call["args"], "result": result, "ok": ok})
-        status = "success" if ok else "error"
-        messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+        if len(reply.tool_calls) == 0:
+            answer = get_message_text(reply)
+            if answer == "":
+                answer = "답을 만들지 못했어요."
+            return answer, steps, in_tokens, out_tokens
 
-    final = tool_llm.invoke(messages)
-    in_tokens = in_tokens + final.usage_metadata["input_tokens"]
-    out_tokens = out_tokens + final.usage_metadata["output_tokens"]
+        for number, call in enumerate(reply.tool_calls):
+            key = call["name"] + str(call["args"])
 
-    answer = get_message_text(final)
-    if answer == "":
-        answer = "도구 결과를 받았지만 답을 만들지 못했어요."
-    return answer, steps, in_tokens, out_tokens
+            if number >= max_calls:
+                result, ok = f"한 번에 {max_calls}개까지만 실행해서 이 요청은 건너뛰었어요.", False
+            elif total_calls >= max_total_calls:
+                result, ok = f"도구는 질문 하나에 {max_total_calls}번까지만 실행해서 건너뛰었어요.", False
+            elif key in seen:
+                result, ok = f"같은 요청을 이미 실행했어요. 앞의 결과는 {seen[key]}입니다.", False
+            else:
+                result, ok = run_tool_call(call)
+                total_calls = total_calls + 1
+                if ok:
+                    seen[key] = result
+
+            steps.append(
+                {"round": round_number, "name": call["name"], "args": call["args"], "result": result, "ok": ok}
+            )
+            status = "success" if ok else "error"
+            messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
+
+    return f"{max_rounds}바퀴를 돌아도 끝나지 않아서 멈췄어요.", steps, in_tokens, out_tokens

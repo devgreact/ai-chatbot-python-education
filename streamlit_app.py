@@ -241,11 +241,12 @@ if mode == "도구 사용":
                     st.write("**실행한 도구**")
                    
                     for step in steps:
+                        line = f"- 바퀴 {step['round']}: `{step['name']}({step['args']})` → "
                         if step["ok"]:
-                            st.write(f"- `{step['name']}({step['args']})` → {step['result']}")
+                            st.write(line + step["result"])
                         else:
-                            st.write(f"- `{step['name']}({step['args']})` → (실패) {step['result']}")
-                
+                            st.write(line + "(실패) " + step["result"])
+                            
                 st.write("**답**")
                 st.write(answer)
                 st.caption(f"입력 {in_tokens} Token, 출력 {out_tokens} Token")
