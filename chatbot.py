@@ -1,4 +1,9 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
+import os
+
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
 from datetime import datetime as DateTime, timedelta, timezone
 
 from typing import Literal
@@ -498,3 +503,34 @@ def ask_with_tools(tool_llm, question, max_rounds=5, max_calls=5, max_total_call
             messages.append(ToolMessage(content=result, tool_call_id=call["id"], status=status))
 
     return f"{max_rounds}바퀴를 돌아도 끝나지 않아서 멈췄어요.", steps, in_tokens, out_tokens
+
+def load_text_file(path):
+    # 텍스트 파일 하나를 Document 하나로 읽습니다.
+    with open(path, "r", encoding="utf-8") as file:
+        text = file.read().strip()
+    return Document(page_content=text, metadata={"source": path})
+
+
+def load_text_folder(folder):
+    # 폴더 안의 .txt 파일을 모두 읽습니다. (돌려주는 값: Document 목록)
+    docs = []
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(".txt"):
+            continue
+        doc = load_text_file(os.path.join(folder, name))
+        if doc.page_content == "":
+            continue
+        docs.append(doc)
+    return docs
+
+
+def split_documents(docs, chunk_size=300, chunk_overlap=50):
+    # Document 목록을 조각으로 나눕니다. 조각마다 출처와 조각 번호가 꼬리표로 붙습니다.
+    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    chunks = splitter.split_documents(docs)
+    counts = {}
+    for chunk in chunks:
+        source = chunk.metadata["source"]
+        counts[source] = counts.get(source, 0) + 1
+        chunk.metadata["chunk"] = counts[source]
+    return chunks
