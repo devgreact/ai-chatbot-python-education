@@ -1,5 +1,3 @@
----
-
 ## 42. AI Agent: 도구를 스스로 고르는 반복
 
 > 브랜치: `42` · 이 단계에서 만든 파일: `scripts/agent_graph.py`, `scripts/agent_create.py`, `scripts/agent_docs.py`, `scripts/agent_safety.py`, `scripts/agent_lib_test.py`, `chatbot.py`(import 4줄 수정·추가, 함수 3개와 상수 추가), `requirements.txt`(`langchain` 추가)
@@ -14,16 +12,16 @@
 
 ### 핵심 개념
 
-| 낱말 | 한마디로 | 이 단계의 예 |
-|---|---|---|
-| Workflow | 노드의 순서를 **우리 코드가 미리 정해 둔** 흐름 | 40~41단계 RAG 그래프 (항상 검색부터) |
-| Agent | LLM이 도구를 부르고, 결과를 보고, **다음에 무엇을 할지 다시 고르는** 반복 | 이 단계의 모든 실습 |
-| 도구 반복 | "Claude가 도구 요청 → 우리가 실행 → 결과를 돌려줌"을 도구 요청이 없을 때까지 되풀이 | `call_llm` ↔ `run_tools` |
-| `create_agent` | 도구 반복 그래프를 **한 줄로** 만들어 주는 `langchain`의 함수 | `create_agent(model=llm, tools=tools, system_prompt=...)` |
-| `system_prompt` | Agent에게 주는 역할 안내문. 호출할 때마다 함께 전송된다 | `"당신은 친절한 한국어 도우미입니다..."` |
-| 도구 설명글 | 도구 함수 안의 `"""..."""`. Claude는 이 글을 읽고 도구를 쓸지 고른다 | `search_documents`의 설명글 |
-| 미들웨어(middleware) | Agent의 모델 호출이나 도구 실행에 **끼어드는 장치** | `ModelCallLimitMiddleware`, `@wrap_tool_call` |
-| `recursion_limit` | 그래프가 돌 수 있는 **단계 수**의 한도 (바퀴 수가 아님) | `config={"recursion_limit": 50}` |
+| 낱말                 | 한마디로                                                                            | 이 단계의 예                                              |
+| -------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Workflow             | 노드의 순서를 **우리 코드가 미리 정해 둔** 흐름                                     | 40~41단계 RAG 그래프 (항상 검색부터)                      |
+| Agent                | LLM이 도구를 부르고, 결과를 보고, **다음에 무엇을 할지 다시 고르는** 반복           | 이 단계의 모든 실습                                       |
+| 도구 반복            | "Claude가 도구 요청 → 우리가 실행 → 결과를 돌려줌"을 도구 요청이 없을 때까지 되풀이 | `call_llm` ↔ `run_tools`                                  |
+| `create_agent`       | 도구 반복 그래프를 **한 줄로** 만들어 주는 `langchain`의 함수                       | `create_agent(model=llm, tools=tools, system_prompt=...)` |
+| `system_prompt`      | Agent에게 주는 역할 안내문. 호출할 때마다 함께 전송된다                             | `"당신은 친절한 한국어 도우미입니다..."`                  |
+| 도구 설명글          | 도구 함수 안의 `"""..."""`. Claude는 이 글을 읽고 도구를 쓸지 고른다                | `search_documents`의 설명글                               |
+| 미들웨어(middleware) | Agent의 모델 호출이나 도구 실행에 **끼어드는 장치**                                 | `ModelCallLimitMiddleware`, `@wrap_tool_call`             |
+| `recursion_limit`    | 그래프가 돌 수 있는 **단계 수**의 한도 (바퀴 수가 아님)                             | `config={"recursion_limit": 50}`                          |
 
 문서는 에이전트를 [도구를 반복해서 부르며 일이 끝날 때까지 가는 모델](https://docs.langchain.com/oss/python/langchain/agents)로 설명하고, Workflow와 Agent의 차이는 [LangGraph 문서](https://docs.langchain.com/oss/python/langgraph/workflows-agents)가 다룹니다.
 
@@ -33,12 +31,12 @@
 
 꼭 그렇지는 않습니다. Agent를 만드는 방법은 여러 갈래이고, 공통점은 **"LLM이 도구를 고르고, 결과를 보고, 다시 고르는 반복"**이라는 것입니다. 웹 검색으로 본 큰 흐름은 아래와 같습니다(각 도구를 직접 설치해 확인하지는 않았습니다).
 
-| 갈래 | 예 |
-|---|---|
-| 모델 회사가 만든 SDK | OpenAI Agents SDK, Claude Agent SDK, Google ADK |
-| 독립 프레임워크 | LangGraph, CrewAI, Smolagents, Pydantic AI, AutoGen |
-| 코드를 거의 쓰지 않는 도구 | n8n, Make, Dify |
-| 반복문을 직접 쓰기 | 이 과정의 33~34단계 `ask_with_tools` |
+| 갈래                       | 예                                                  |
+| -------------------------- | --------------------------------------------------- |
+| 모델 회사가 만든 SDK       | OpenAI Agents SDK, Claude Agent SDK, Google ADK     |
+| 독립 프레임워크            | LangGraph, CrewAI, Smolagents, Pydantic AI, AutoGen |
+| 코드를 거의 쓰지 않는 도구 | n8n, Make, Dify                                     |
+| 반복문을 직접 쓰기         | 이 과정의 33~34단계 `ask_with_tools`                |
 
 이 과정에서는 **직접 쓴 반복문**(33~34단계) → **LangGraph로 지은 그래프**(이 단계 2번 실습) → **`create_agent` 한 줄**(3번 실습)을 모두 해 보았습니다. 그래서 영상에서 "쉽다"고 보여 주는 한 줄이 어느 갈래의 어떤 부분을 대신해 주는지 알 수 있습니다. 대신 한 줄에는 **한도, 오류 처리, 비용 관리가 기본으로 들어 있지 않아서**(5번 실습) 실제 서비스에서는 직접 챙겨야 합니다.
 
