@@ -1,4 +1,7 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
+from google import genai
+from google.genai import types
+
 import os
 
 from langchain_core.documents import Document
@@ -534,3 +537,60 @@ def split_documents(docs, chunk_size=300, chunk_overlap=50):
         counts[source] = counts.get(source, 0) + 1
         chunk.metadata["chunk"] = counts[source]
     return chunks
+
+EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_DIMENSIONS = 768
+EMBED_BATCH_SIZE = 100
+
+
+def create_gemini_client(api_key):
+    # Gemini 연결 객체를 만듭니다.
+    return genai.Client(api_key=api_key)
+
+
+def embed_texts(client, texts, task_type):
+    # 글자 목록을 숫자 묶음 목록으로 바꿉니다. (돌려주는 값: 글자 하나당 숫자 묶음 하나)
+    # task_type: 문서는 "RETRIEVAL_DOCUMENT", 질문은 "RETRIEVAL_QUERY"
+    vectors = []
+    for start in range(0, len(texts), EMBED_BATCH_SIZE):
+        batch = texts[start : start + EMBED_BATCH_SIZE]
+        result = client.models.embed_content(
+            model=EMBEDDING_MODEL,
+            contents=batch,
+            config=types.EmbedContentConfig(
+                task_type=task_type,
+                output_dimensionality=EMBEDDING_DIMENSIONS,
+            ),
+        )
+        vectors.extend(item.values for item in result.embeddings)
+    return vectors
+
+
+def save_chunks(gemini, supabase, chunks):
+    # 조각을 임베딩해서 저장합니다. 같은 문서의 옛 조각은 지우고 새로 저장합니다.
+    # 로그인한 상태의 supabase를 받아야 합니다. (돌려주는 값: 저장한 개수)
+    if not chunks:
+        return 0
+
+    # 임베딩을 먼저 합니다. 실패해도 옛 조각은 지워지지 않습니다.
+    vectors = embed_texts(gemini, [chunk.page_content for chunk in chunks], "RETRIEVAL_DOCUMENT")
+
+    rows = []
+    sources = []
+    for chunk, vector in zip(chunks, vectors):
+        source = chunk.metadata["source"].replace("\\", "/")
+        if source not in sources:
+            sources.append(source)
+        rows.append(
+            {
+                "source": source,
+                "chunk": chunk.metadata["chunk"],
+                "content": chunk.page_content,
+                "embedding": vector,
+            }
+        )
+
+    for source in sources:
+        supabase.table("doc_chunks").delete().eq("source", source).execute()
+    supabase.table("doc_chunks").insert(rows).execute()
+    return len(rows)

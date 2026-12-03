@@ -3,3 +3,4 @@ anthropic
 langchain-anthropic
 supabase
 langchain-text-splitters
+google-genai
