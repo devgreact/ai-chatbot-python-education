@@ -7,6 +7,7 @@ from supabase_auth.errors import AuthError
 from chatbot import (
     add_message,
     analyze_review,
+    ask_about_images,
     ask_chain_stream,
     ask_claude_stream,
     ask_with_tools,
@@ -14,15 +15,19 @@ from chatbot import (
     auth_sign_out,
     auth_sign_up,
     build_system_prompt,
-    calculate_cost,
+    calculate_cost,    
+    check_images,
     db_delete_room,
     db_load_messages,
-    db_save_message,
+    db_save_message,    
+    describe_api_error,
     generate_screen,
     limit_messages,
     make_review_llm,
     make_screen_llm,
-    make_tool_llm,
+    make_tool_llm,    
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
     personas,
 )
 
@@ -143,7 +148,7 @@ with st.sidebar:
         st.session_state["total_output"] = 0
         st.rerun()
 
-    mode = st.radio("화면", ["대화", "후기 분석", "화면 구성", "도구 사용"])
+    mode = st.radio("화면", ["대화", "후기 분석", "화면 구성", "도구 사용", "이미지 질문"])
 
     st.header("챗봇 성격")
     persona_name = st.selectbox("성격을 고르세요", list(personas))
@@ -253,6 +258,57 @@ if mode == "도구 사용":
 
     st.stop()
 
+# 이미지 질문: 올린 이미지를 Claude가 보고 질문에 답합니다. (이미지는 저장하지 않습니다.)
+if mode == "이미지 질문":
+    st.subheader("이미지 질문")
+    st.caption("그림이나 사진을 올리고 질문하면 Claude가 이미지를 보고 답합니다. 올린 이미지는 저장하지 않아요.")
+    st.caption(
+        f"한 번에 {MAX_IMAGES}장까지, 한 장에 {MAX_IMAGE_BYTES // (1024 * 1024)}MB까지 올릴 수 있어요. "
+        "(PNG, JPEG, GIF, WebP)"
+    )
+
+    uploaded_files = st.file_uploader(
+        "이미지를 올리세요 (여러 장 가능)",
+        type=["png", "jpg", "jpeg", "gif", "webp"],
+        accept_multiple_files=True,
+    )
+
+    for uploaded in uploaded_files:
+        st.image(uploaded, caption=uploaded.name, width=200)
+
+    image_question = st.text_area("이미지에 대해 무엇이 궁금하세요?", height=100)
+
+    if st.button("이미지에 대해 물어보기"):
+        if len(uploaded_files) == 0:
+            st.warning("이미지를 먼저 올려 주세요.")
+        elif image_question.strip() == "":
+            st.warning("질문이 비어 있어요.")
+        else:
+            files = []
+            for uploaded in uploaded_files:
+                files.append((uploaded.name, uploaded.getvalue()))
+
+            images, problems = check_images(files)
+
+            if len(problems) > 0:
+                for problem in problems:
+                    st.warning(problem)
+                st.info("문제를 해결하고 다시 시도해 주세요. 방금 질문은 보내지 않았어요.")
+            else:
+                try:
+                    with st.spinner("이미지를 보는 중이에요..."):
+                        text, in_tokens, out_tokens = ask_about_images(
+                            client, images, image_question.strip()
+                        )
+                except anthropic.APIError as e:
+                    st.error(describe_api_error(e))
+                else:
+                    st.write("**답**")
+                    st.write(text)
+                    st.caption(f"이미지 {len(images)}장, 입력 {in_tokens} Token, 출력 {out_tokens} Token")
+
+    st.stop()
+    
 # 지난 대화를 먼저 그립니다.
 for message in st.session_state["messages"]:
     with st.chat_message(message["role"]):

@@ -1,8 +1,11 @@
 # AI Chat Studio Python - 챗봇 기능 모음 (모듈)
+import os
+import base64
+import io
+from PIL import Image
+
 from google import genai
 from google.genai import types
-
-import os
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -450,19 +453,6 @@ def run_tool_call(call):
         return f"도구를 실행하지 못했어요 ({type(e).__name__})", False
 
     return str(result), True
-
-def run_tool_call(call):
-    # 쪽지 한 장을 안전하게 실행합니다. 돌려주는 값: (결과 글자, 성공 여부)
-    tool_obj = tools_by_name.get(call["name"])
-    if tool_obj is None:
-        return f"알 수 없는 도구예요: {call['name']}", False
-
-    try:
-        result = tool_obj.invoke(call["args"])
-    except Exception as e:
-        return f"도구를 실행하지 못했어요 ({type(e).__name__})", False
-
-    return str(result), True
 def ask_with_tools(tool_llm, question, max_rounds=5, max_calls=5, max_total_calls=10):
     # 돌려주는 값: (최종 답, 도구 실행 기록 목록, 입력 Token, 출력 Token)
     messages = [HumanMessage(question)]
@@ -745,3 +735,107 @@ def answer_with_sources(gemini, supabase, doc_llm, question, top_k=RAG_TOP_K):
 
     picked = pick_source_rows(doc_answer, rows)
     return make_rag_result(doc_answer.answer, picked, "ok", in_tokens, out_tokens)
+
+IMAGE_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+
+
+def guess_media_type(filename):
+    # 파일 이름의 끝(확장자)으로 이미지 종류를 짐작합니다. 모르면 빈 글을 돌려줍니다.
+    extension = os.path.splitext(filename)[1].lower()
+    return IMAGE_MEDIA_TYPES.get(extension, "")
+
+
+def make_image_block(image_bytes, media_type):
+    # 이미지 바이트를 Claude에게 보낼 이미지 블록 하나로 만듭니다.
+    image_text = base64.b64encode(image_bytes).decode("utf-8")
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": media_type, "data": image_text},
+    }
+
+
+def make_image_content(images, question):
+    # images: (이미지 바이트, 이미지 종류) 쌍의 목록. 이미지 블록들을 먼저, 글 블록을 마지막에 둡니다.
+    content = []
+    for image_bytes, media_type in images:
+        content.append(make_image_block(image_bytes, media_type))
+    content.append({"type": "text", "text": question})
+    return content
+
+
+def ask_about_images(client, images, question, system_prompt=""):
+    # 이미지에 대해 묻습니다. (돌려주는 값: ask_claude와 같은 (글, 입력 토큰, 출력 토큰))
+    messages = []
+    add_message(messages, "user", make_image_content(images, question))
+    return ask_claude(client, messages, system_prompt)
+
+MAX_IMAGES = 5
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_SIDE = 8000
+PIL_MEDIA_TYPES = {
+    "PNG": "image/png",
+    "JPEG": "image/jpeg",
+    "GIF": "image/gif",
+    "WEBP": "image/webp",
+}
+
+
+def check_images(files, max_count=MAX_IMAGES, max_bytes=MAX_IMAGE_BYTES):
+    # files: (파일 이름, 바이트) 쌍의 목록.
+    # 돌려주는 값: (보낼 이미지 목록, 문제 안내 목록). 이미지 종류는 확장자가 아니라 파일 내용으로 알아냅니다.
+    images = []
+    problems = []
+
+    if len(files) > max_count:
+        problems.append(f"이미지는 한 번에 {max_count}장까지만 보낼 수 있어요. (지금 {len(files)}장)")
+        return images, problems
+
+    for name, image_bytes in files:
+        if len(image_bytes) > max_bytes:
+            size_mb = len(image_bytes) / (1024 * 1024)
+            limit_mb = max_bytes / (1024 * 1024)
+            problems.append(f"{name}: 파일이 너무 커요. ({size_mb:.1f}MB, 최대 {limit_mb:.0f}MB)")
+            continue
+
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as picture:
+                image_format = picture.format
+                width, height = picture.size
+                picture.verify()
+        except (OSError, Image.DecompressionBombError):
+            problems.append(f"{name}: 이미지 파일로 읽을 수 없어요.")
+            continue
+
+        media_type = PIL_MEDIA_TYPES.get(image_format, "")
+        if media_type == "":
+            problems.append(f"{name}: 지원하지 않는 형식이에요. ({image_format})")
+            continue
+
+        if width > MAX_IMAGE_SIDE or height > MAX_IMAGE_SIDE:
+            problems.append(f"{name}: 이미지가 너무 커요. ({width}x{height}, 가로세로 각각 {MAX_IMAGE_SIDE}px 이하)")
+            continue
+
+        images.append((image_bytes, media_type))
+
+    return images, problems
+
+
+def describe_api_error(error):
+    # Claude API 오류를 사용자에게 보여 줄 안내 글로 바꿉니다.
+    if isinstance(error, anthropic.AuthenticationError):
+        return "키가 올바르지 않아요. secrets.toml의 키를 확인해 주세요."
+    if isinstance(error, anthropic.NotFoundError):
+        return "모델 이름을 찾을 수 없어요. 모델 이름을 확인해 주세요."
+    if isinstance(error, anthropic.BadRequestError):
+        return f"요청이 잘못되었거나 사용 한도에 도달했어요. ({error.message})"
+    if isinstance(error, anthropic.APIConnectionError):
+        return "서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
+    if isinstance(error, anthropic.APIStatusError):
+        return f"API 오류가 발생했어요. 상태 코드: {error.status_code}"
+    return f"알 수 없는 오류가 났어요: {error}"
