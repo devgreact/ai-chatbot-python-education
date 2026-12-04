@@ -20,7 +20,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.tools import tool
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware, wrap_tool_call
+from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware, PIIMiddleware, after_agent, wrap_tool_call
 from langgraph.errors import GraphRecursionError
 from langchain_core.callbacks import BaseCallbackHandler
 
@@ -1004,7 +1004,7 @@ def catch_tool_errors(request, handler):
 
 
 def build_tool_agent(llm, tool_list=None, system_prompt=AGENT_SYSTEM_PROMPT,
-                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS, name=None):
+                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS, name=None, guard=False):
     # create_agent로 Agent를 만듭니다. 모델 호출 횟수와 도구 실행 횟수에 한도를 걸고, 도구 오류는 안내문으로 바꿉니다.
     if tool_list is None:
         tool_list = tools
@@ -1013,8 +1013,9 @@ def build_tool_agent(llm, tool_list=None, system_prompt=AGENT_SYSTEM_PROMPT,
         ToolCallLimitMiddleware(run_limit=max_total_calls, exit_behavior="end"),
         catch_tool_errors,
     ]
+    if guard:
+        middleware = [phone_guard, block_false_save] + middleware
     return create_agent(model=llm, tools=tool_list, system_prompt=system_prompt, middleware=middleware, name=name)
-
 
 def ask_tool_agent(agent, question, max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS,
                    recursion_limit=50):
@@ -1139,3 +1140,19 @@ def enable_hiding():
     os.environ["LANGSMITH_HIDE_INPUTS"] = "true"
     os.environ["LANGSMITH_HIDE_OUTPUTS"] = "true"
     os.environ["LANGSMITH_HIDE_METADATA"] = "true"
+
+    # 가드레일 1: 한국 휴대폰 번호를 모델에 보내기 전에 가립니다.
+phone_guard = PIIMiddleware("phone_kr", detector=r"01[016789]-?\d{3,4}-?\d{4}", strategy="redact")
+
+# 가드레일 2: 저장 기능이 없는데 "저장했어요"라고 답하면 답을 바꿉니다.
+FALSE_CLAIMS = ["저장했", "저장해 두", "저장해두", "저장되었", "기록했", "기록해 두", "기록해두", "기록되었", "보관했", "보관해 두", "보관해두"]
+SAFE_MESSAGE = "죄송해요. 저에게는 정보를 저장하거나 기록하는 기능이 없어요. 방금 한 말은 사실이 아니니 저장되지 않았다고 알아 주세요."
+
+@after_agent
+def block_false_save(state, runtime):
+    last = state["messages"][-1]
+    text = get_message_text(last)
+    if any(word in text for word in FALSE_CLAIMS):
+        # 같은 id의 메시지를 보내면 새로 쌓이지 않고 그 메시지가 바뀝니다.
+        return {"messages": [AIMessage(content=SAFE_MESSAGE, id=last.id)]}
+    return None
