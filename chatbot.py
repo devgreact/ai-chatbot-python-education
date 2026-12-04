@@ -1002,16 +1002,15 @@ def catch_tool_errors(request, handler):
             status="error",
         )
 
-
 def build_tool_agent(llm, tool_list=None, system_prompt=AGENT_SYSTEM_PROMPT,
-                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS, name=None, guard=False):
+                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS, name=None, guard=False, use_async=False):
     # create_agent로 Agent를 만듭니다. 모델 호출 횟수와 도구 실행 횟수에 한도를 걸고, 도구 오류는 안내문으로 바꿉니다.
     if tool_list is None:
         tool_list = tools
     middleware = [
         ModelCallLimitMiddleware(run_limit=max_rounds, exit_behavior="end"),
         ToolCallLimitMiddleware(run_limit=max_total_calls, exit_behavior="end"),
-        catch_tool_errors,
+        catch_tool_errors_async if use_async else catch_tool_errors,
     ]
     if guard:
         middleware = [phone_guard, block_false_save] + middleware
@@ -1156,3 +1155,16 @@ def block_false_save(state, runtime):
         # 같은 id의 메시지를 보내면 새로 쌓이지 않고 그 메시지가 바뀝니다.
         return {"messages": [AIMessage(content=SAFE_MESSAGE, id=last.id)]}
     return None
+
+@wrap_tool_call
+async def catch_tool_errors_async(request, handler):
+    # catch_tool_errors의 비동기 버전입니다. await agent.ainvoke(...)로 실행할 때는 이쪽을 씁니다.
+    try:
+        return await handler(request)
+    except Exception as e:
+        return ToolMessage(
+            content=f"도구를 실행하지 못했어요 ({type(e).__name__})",
+            tool_call_id=request.tool_call["id"],
+            name=request.tool_call["name"],
+            status="error",
+        )
