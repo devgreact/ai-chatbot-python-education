@@ -1,429 +1,140 @@
-## 43. Sub-Agent: 팀장과 전문가로 일을 나누기
+## 44. LangSmith: Agent의 실행 과정을 화면으로 보기
 
-> 브랜치: `43` · 이 단계에서 만든 파일: `scripts/subagent_fake.py`, `scripts/subagent_real.py`, `scripts/compare_single_team.py`, `scripts/subagent_safety.py`, `chatbot.py`(import 1줄, 프롬프트 3개, 클래스 2개와 함수 4개 추가)
+> 브랜치: `44` · 이 단계에서 만든 파일: `scripts/trace_hello.py`, `scripts/trace_agent.py`, `scripts/trace_hide.py`, `chatbot.py`(`build_tool_agent`에 `name` 인자, `enable_tracing`, `enable_hiding` 추가), `.streamlit/secrets.toml`(`LANGSMITH_API_KEY` 한 줄 추가, **Git에 올리지 않음**)
 
 ### 이 단계의 목표
 
-- **Sub-Agent**(전문가 Agent를 도구처럼 부르는 팀장 Agent) 구조가 무엇인지 안다.
-- 가짜 Claude로 구조를 눈으로 확인하고, 진짜 Claude로 팀장이 누구에게 일을 맡기는지 본다.
-- 같은 질문을 **단일 Agent(42단계)**와 **팀장+전문가**로 돌려 호출 횟수, 토큰, 시간을 비교한다.
-- 팀 구조에서만 생기는 위험(전문가의 오류, 끝없는 반복, 호출 횟수 곱셈)을 일부러 일으켜 보고 막는다.
-- 막는 장치를 `chatbot.py`로 옮긴다.
+- **LangSmith**(Agent가 일한 과정을 웹 화면에 기록해 주는 서비스)에 가입하고, 권한이 작은 **추적 전용 API 키**를 만든다.
+- 환경변수 몇 개로 Claude 호출 한 번을 추적해서 화면에 뜨는 것을 확인한다.
+- 43단계의 단일 Agent와 팀장+전문가를 추적해서, 화면의 **나무 구조와 숫자**가 우리가 직접 센 장부와 같은지 대조한다.
+- 질문과 답이 서버에 저장되는 문제를 **숨기기**로 막고, 숨기면 무엇이 사라지는지 본다.
+- 추적 켜기와 숨기기를 `chatbot.py`에 함수로 정리한다.
 
 ### 핵심 개념
 
-| 낱말                 | 한마디로                                                                | 이 단계의 예                                             |
-| -------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------- |
-| Sub-Agent            | 다른 Agent가 **도구처럼 부르는** 전문가 Agent                           | 계산 전문가, 문서 전문가                                 |
-| 팀장(supervisor)     | 전문가를 도구로 들고 있고, 일을 맡기고 보고를 모아 답하는 Agent         | `ask_calc_expert`, `ask_doc_expert` 두 도구를 가진 Agent |
-| 도구로 포장하기      | 전문가 `invoke`를 `@tool` 함수 안에 넣어 팀장의 도구로 만드는 것        | `make_expert_tool`, `make_safe_expert_tool`              |
-| 보고                 | 전문가의 **마지막 말** 하나. 팀장은 전문가가 중간에 한 일을 보지 못한다 | `result["messages"][-1]`                                 |
-| 콜백(callback)       | Claude 호출의 시작이나 끝에 **자동으로 불리는** 함수 묶음               | `UsageCounter`, `CallBudget`                             |
-| `CallBudget`         | 팀 전체가 Claude를 부를 수 있는 횟수의 **예산 장부**                    | `CallBudget(max_calls=12)`                               |
-| `raise_error = True` | 콜백 안의 오류를 삼키지 않고 위로 올려 보내는 설정                      | `CallBudget`의 한 줄                                     |
+| 낱말                          | 한마디로                                                                                                  | 이 단계의 예                                                                                           |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| LangSmith                     | Agent의 실행 기록(**트레이스**)을 모아서 웹 화면으로 보여 주는 외부 서비스                                | `smith.langchain.com`                                                                                  |
+| 트레이스(trace)               | 질문 하나가 처리되는 동안 일어난 일 전체의 기록. 안쪽에 Claude 호출과 도구 호출이 나무 모양으로 들어 있다 | `Traces` 목록의 한 줄                                                                                  |
+| agent / 환경                  | 기록을 모아 두는 칸. 화면에서 agent를 만들고(ID는 나중에 못 바꿈) 환경(`local` 등)을 고른다               | `shop-assistan`, `local`                                                                               |
+| 추적 전용 키                  | **트레이스를 보내는 일만 할 수 있는** API 키. `lsv2_tr_`로 시작한다                                       | `LANGSMITH_API_KEY`                                                                                    |
+| 개인 액세스 토큰(PAT)         | 만든 사람의 **모든 권한**을 가진 키. 가입 화면이 자동으로 만들어 주기도 한다                              | 자동으로 만들어진 키가 `lsv2_pt_`로 시작했다(문서에는 이 접두사 설명이 없어, 개인 토큰으로 **보인다**) |
+| 환경변수                      | 프로그램 바깥에서 값을 전달하는 이름표. LangSmith는 이것으로 추적을 켠다                                  | `LANGSMITH_TRACING=true`                                                                               |
+| `wait_for_all_tracers()`      | 뒤에서 보내던 추적 기록을 프로그램이 끝나기 전에 다 보낼 때까지 기다린다                                  | `finally` 블록                                                                                         |
+| 이름표(tags)와 메모(metadata) | 트레이스에 붙이는 꼬리표. 걸러 보기에 쓴다                                                                | `tags=["single"]`                                                                                      |
+| 숨기기                        | 입력, 출력, 메모를 서버로 **보내지 않는** 설정                                                            | `LANGSMITH_HIDE_INPUTS` 등                                                                             |
 
-LangChain 문서는 Sub-Agent를 이렇게 설명합니다([문서](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents)). 팀장이 전문가를 도구로 부르고, 전문가는 이전 대화를 기억하지 않으며, 팀장은 전문가의 **마지막 메시지만** 봅니다. 장점으로는 전문가마다 **맥락이 분리되는 것**과 **팀장이 길을 한곳에서 정하는 것**이 나오고, 도구가 몇 개 안 될 때는 Agent 하나로 충분하다고 권합니다.
+LangSmith 문서는 LangChain 사용자가 `LANGSMITH_TRACING`과 `LANGSMITH_API_KEY`로 추적을 켠다고 설명하고([문서](https://docs.langchain.com/langsmith/trace-with-langchain)), 입력과 출력은 `LANGSMITH_HIDE_INPUTS`, `LANGSMITH_HIDE_OUTPUTS`로 숨긴다고 설명합니다([문서](https://docs.langchain.com/langsmith/mask-inputs-outputs)). 개인 플랜은 한 달 **5,000 트레이스**까지 무료이고, 카드를 등록하기 전까지는 그 한도에서 멈춘다고 [청구 문서](https://docs.langchain.com/langsmith/billing)에 적혀 있습니다. **이 과정에서는 카드를 등록하지 않습니다.**
 
 #### 질문과 답변
 
-**Q. `if __name__ == "__main__":`의 의미는?**
+**Q. (화면에 뜬 안내) `Autocompact now defaults to 400k tokens`는 무엇인가요?**
 
-**한 줄 요약:** "이 파일을 **직접 실행했을 때만** 아래 코드를 실행하라"는 뜻입니다.
+우리 프로젝트와 상관없는 **Claude 앱의 안내**입니다. 대화가 아주 길어지면 앞부분을 요약해서 줄이는 "자동 압축"이 있는데, 이 압축이 일어나는 기준이 기존 100만 토큰 근처에서 **40만 토큰 근처**로 바뀐다는 내용입니다. 안내문에는 대부분의 작업에서 품질은 비슷하고 긴 대화에서 사용량과 비용이 줄어든다고 되어 있습니다. 버튼은 `Apply (all models)`(모든 모델에 적용), `Apply (Opus 5.5 only)`, `Keep 1M`(기존 유지) 세 가지이고, 나중에 `/autocompact`로 바꿀 수 있습니다. 어느 쪽을 눌러도 코드나 Git, 이 과정의 진행에는 영향이 없습니다.
 
-요리책(파일) 한 권에 **레시피**(함수)와 **"오늘의 시연 요리"**(실행 코드)가 같이 들어 있다고 해 봅시다.
+**Q. LangSmith에서 `Settings` 메뉴가 어디 있나요?**
 
-| 상황                                           | 일어나는 일                               |
-| ---------------------------------------------- | ----------------------------------------- |
-| 그 책을 펴서 "이 책대로 요리하자" (직접 실행)  | 시연 요리까지 만듭니다                    |
-| 다른 요리사가 레시피 하나만 빌려 감 (`import`) | 레시피만 가져가고 시연 요리는 안 만듭니다 |
-
-파이썬은 파일마다 `__name__`이라는 이름표를 자동으로 붙입니다.
-
-| 파일을 어떻게 썼나                          | `__name__`의 값                    |
-| ------------------------------------------- | ---------------------------------- |
-| `python -m scripts.hello`처럼 **직접 실행** | `"__main__"`                       |
-| 다른 파일이 `import`로 **가져옴**           | 그 파일의 이름 (`"scripts.hello"`) |
-
-작은 파일 두 개로 확인했습니다.
-
-```python
-# scripts/hello.py
-print("hello.py 맨 위: __name__ =", __name__)
-
-def greet():
-    return "안녕하세요"
-
-if __name__ == "__main__":
-    print("직접 실행됐어요:", greet())
-```
-
-```python
-# scripts/other.py
-from scripts.hello import greet
-print("other.py에서 가져옴:", greet())
-```
-
-```text
-$ python -m scripts.hello
-hello.py 맨 위: __name__ = __main__
-직접 실행됐어요: 안녕하세요
-
-$ python -m scripts.other
-hello.py 맨 위: __name__ = scripts.hello
-other.py에서 가져옴: 안녕하세요
-```
-
-가져온 쪽(`other`)에서는 `"직접 실행됐어요"` 줄이 **나오지 않았습니다.** 함수 `greet`만 가져다 쓴 것입니다.
-
-우리 프로젝트에서는 `scripts/subagent_real.py` 맨 위에 `make_expert_tool`, `build_team`, `ask_boss` 같은 **함수 정의**가 있고, 맨 아래 `if __name__ == "__main__":` 안에 **실행 코드**(키 읽기, 로그인, 질문 돌리기)가 있습니다. 그래서 `compare_single_team.py`가 `from scripts.subagent_real import build_team`으로 함수만 가져와도 로그인이 저절로 시작되지 않습니다. 이 줄 없이 실행 코드를 맨 바깥에 쓰면, 파일을 `import`하는 순간 이메일과 비밀번호를 묻기 시작합니다.
-
-`__name__`과 `"__main__"`의 밑줄 두 개씩은 파이썬이 **자기가 쓰려고 정해 둔 이름**이라는 표시입니다.
+API 키를 만드는 곳은 설정 화면의 `Access and Security` > `API Keys`입니다(화면에서 확인). 서비스 화면 구성은 자주 바뀌므로 메뉴 위치를 외우지 말고, 사이드바를 펼쳐 보거나 계정(프로필) 메뉴를 확인해 보세요. 못 찾겠으면 화면을 캡처해서 질문하세요. **이때 API 키가 나오는 화면은 가려서 캡처합니다.**
 
 ---
 
-### 실습 1. 가짜 Claude로 팀장과 전문가 구조 보기
+### 실습 1. 가입과 추적 전용 API 키 만들기
 
-API 호출 없이 구조만 확인합니다. 42단계의 `ScriptedClaude`(정해 둔 답을 차례로 돌려주는 가짜 Claude)를 팀장, 계산 전문가, 문서 전문가에게 하나씩 줍니다.
+1. 브라우저에서 `smith.langchain.com`에 가입합니다(Google, GitHub, 이메일 중 하나). 카드 입력 화면이 나오면 **등록하지 않습니다.**
+2. 가입 후 화면의 **`Connect an agent`** 에서 agent를 만듭니다. 이 단계에서는 이름 `shop-assistan`, ID `shop-assistan`, 타입 `Default`로 만들었습니다. **ID는 나중에 바꿀 수 없다**고 화면에 적혀 있으니 철자를 확인하세요(이 단계에서는 `t`가 하나 빠진 채로 만들어졌고 그대로 썼습니다. 교재 기준 권장 ID는 `shop-assistant`).
+3. 이어지는 화면은 API 키를 **자동으로 만들어 그대로 보여 줍니다.** 이 키는 추적 전용 키의 접두사(`lsv2_tr_`)가 아니라 `lsv2_pt_`로 시작했고, 키 목록에서는 종류가 `Personal`, 만료 `Never`, 설명이 `Auto created during…`로 표시되었습니다. 즉 **개인 액세스 토큰으로 보이는** 키입니다. 개인 액세스 토큰은 만든 사람의 권한을 그대로 물려받아서, 새어 나가면 피해가 큽니다.
+4. `Settings` > `API Keys`에서 자동으로 만들어진 `lsv2_pt_` 키를 모두 **삭제**하고, **`+ API Key`** 로 종류를 **Tracing Only**, 만료 기간을 짧게(예: 90일)로 해서 새로 만듭니다. 키는 **만든 직후 한 번만** 보이므로 창을 닫기 전에 복사합니다.
+5. `.streamlit/secrets.toml` 맨 아래에 한 줄을 추가합니다. **이 파일은 Git에 올리지 않습니다.**
 
-핵심은 `make_expert_tool`입니다. 전문가 Agent를 `@tool` 함수 안에서 `invoke`하고, 전문가의 **마지막 말**만 돌려줍니다. 팀장은 이 함수를 평범한 도구로 봅니다. `@tool(name, description=description)`으로 도구 이름과 설명글을 직접 정해 줍니다. 설명글은 팀장 Claude가 누구에게 맡길지 고르는 단서입니다.
+```toml
+LANGSMITH_API_KEY = "여기에_복사한_키"
+```
 
-**경로:** `scripts/subagent_fake.py`
+6. 키가 들어갔는지 **앞 9글자와 길이만** 확인합니다. 키 전체는 출력하지 않습니다.
+
+```bash
+python -c "import tomllib; k = tomllib.load(open('.streamlit/secrets.toml','rb'))['LANGSMITH_API_KEY']; print(k[:9], len(k))"
+```
+
+**실제 출력** (추적 전용 키로 교체한 뒤)
+
+```text
+lsv2_tr_ 51
+```
+
+`langsmith` 패키지는 `langchain-core`가 이미 설치해 두므로 새로 설치할 것이 없었습니다(`pip show langsmith`: 버전 0.16.4, `Required-by: langchain-core`).
+
+### 실습 2. 첫 추적: Claude 호출 한 번
+
+환경변수를 Claude를 처음 부르기 **전에** 설정하고, 프로그램이 끝나기 전에 `wait_for_all_tracers()`로 기록을 다 보냅니다. `try ... finally`는 오류가 나도 `finally` 아래를 항상 실행합니다.
+
+**경로:** `scripts/trace_hello.py`
 
 ```python
-# 팀장과 전문가(Sub-Agent) 구조를 가짜 Claude로 확인하기 (터미널 실습, API 호출 없음)
-# 실행: python -m scripts.subagent_fake
+# LangSmith로 Claude 호출 한 번 추적하기 (터미널 실습)
+# 실행: python -m scripts.trace_hello
 
-from langchain.agents import create_agent
-from langchain_core.messages import ToolMessage
-from langchain_core.tools import tool
+import os
+import tomllib
 
-from chatbot import add, get_message_text, multiply
-from scripts.agent_lib_test import ScriptedClaude, call, reply
+import anthropic
+from langchain_anthropic import ChatAnthropic
+from langchain_core.tracers.langchain import wait_for_all_tracers
 
-@tool
-def search_documents(question: str) -> str:
-    """쇼핑몰 안내 문서에서 답을 찾아 줍니다. (연습용 가짜 검색)"""
-    return "배송비는 3,000원이며, 30,000원 이상 구매하면 무료입니다."
-
-def make_expert_tool(name, description, expert):
-    # 전문가 Agent를 도구 하나로 포장해서 돌려줍니다.
-    @tool(name, description=description)
-    def ask_expert(task: str) -> str:
-        result = expert.invoke({"messages": [{"role": "user", "content": task}]})
-        return get_message_text(result["messages"][-1])  # 전문가의 마지막 말만 돌려줍니다
-
-    return ask_expert
-
-def run_case(title, question, boss_replies, calc_replies, doc_replies):
-    boss_model = ScriptedClaude(replies=boss_replies)
-    calc_model = ScriptedClaude(replies=calc_replies)
-    doc_model = ScriptedClaude(replies=doc_replies)
-
-    calc_expert = create_agent(model=calc_model, tools=[multiply, add],
-                               system_prompt="당신은 계산 전문가입니다. 계산은 도구로 하고, 결과를 마지막 말에 담으세요.")
-    doc_expert = create_agent(model=doc_model, tools=[search_documents],
-                              system_prompt="당신은 문서 전문가입니다. 문서를 검색하고, 찾은 내용을 마지막 말에 담으세요.")
-    boss = create_agent(
-        model=boss_model,
-        tools=[
-            make_expert_tool("ask_calc_expert", "계산이 필요한 일을 계산 전문가에게 맡깁니다.", calc_expert),
-            make_expert_tool("ask_doc_expert", "쇼핑몰 규정을 문서 전문가에게 물어봅니다.", doc_expert),
-        ],
-        system_prompt="당신은 팀장입니다. 직접 계산하거나 검색하지 말고, 알맞은 전문가에게 맡긴 뒤 결과를 모아 답하세요.",
-    )
-
-    final = boss.invoke({"messages": [{"role": "user", "content": question}]})
-    print(f"\n[{title}] 질문: {question}")
-    reports = [m for m in final["messages"] if isinstance(m, ToolMessage)]
-    for report in reports:
-        print(f" 팀장이 받은 보고: {report.name} -> {get_message_text(report)}")
-    if len(reports) == 0:
-        print(" 팀장이 받은 보고: (없음)")
-    print(f" 팀장의 최종 답: {get_message_text(final['messages'][-1])}")
-    total = boss_model.count + calc_model.count + doc_model.count
-    print(f" 모델 호출 횟수: 팀장 {boss_model.count} / 계산 전문가 {calc_model.count} / 문서 전문가 {doc_model.count} / 합계 {total}")
+from chatbot import get_message_text
 
 if __name__ == "__main__":
-    run_case(
-        "1. 계산을 맡김", "17 곱하기 23은 얼마야?",
-        boss_replies=[reply(calls=[call("ask_calc_expert", {"task": "17 곱하기 23을 계산해 주세요"}, 1)]),
-                      reply("17 곱하기 23은 391입니다.")],
-        calc_replies=[reply(calls=[call("multiply", {"a": 17, "b": 23}, 1)]), reply("391입니다.")],
-        doc_replies=[],
-    )
-    run_case(
-        "2. 아무에게도 안 맡김", "안녕하세요",
-        boss_replies=[reply("안녕하세요! 무엇을 도와드릴까요?")],
-        calc_replies=[],
-        doc_replies=[],
-    )
-    run_case(
-        "3. 두 전문가에게 한 번에 맡김", "배송비 규정을 찾아서 25000원 상품의 총액을 알려 줘.",
-        boss_replies=[reply(calls=[call("ask_doc_expert", {"task": "배송비 규정을 찾아 주세요"}, 1),
-                                   call("ask_calc_expert", {"task": "25000과 3000을 더해 주세요"}, 2)]),
-                      reply("배송비는 3,000원이어서 총액은 28,000원입니다.")],
-        calc_replies=[reply(calls=[call("add", {"a": 25000, "b": 3000}, 1)]), reply("28000입니다.")],
-        doc_replies=[reply(calls=[call("search_documents", {"question": "배송비 규정"}, 1)]),
-                     reply("배송비는 3,000원이고 30,000원 이상이면 무료입니다.")],
-    )
+    with open(".streamlit/secrets.toml", "rb") as f:
+        secrets = tomllib.load(f)
+
+    # 추적 설정은 Claude를 처음 부르기 전에 환경변수로 정해 둡니다.
+    os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGSMITH_API_KEY"] = secrets["LANGSMITH_API_KEY"]
+    os.environ["LANGSMITH_ENDPOINT"] = "https://api.smith.langchain.com"
+    os.environ["LANGSMITH_AGENT_ID"] = "shop-assistan"
+    os.environ["LANGSMITH_AGENT_ENVIRONMENT"] = "local"
+
+    llm = ChatAnthropic(model="claude-haiku-5-5", api_key=secrets["ANTHROPIC_API_KEY"], max_tokens=200)
+    try:
+        answer = llm.invoke("쇼핑몰 안내 도우미라고 한 문장으로 자기소개해 주세요.")
+        print("답:", get_message_text(answer))
+    except anthropic.APIError as e:
+        print("Claude 호출 중 오류가 났어요:", e)
+    finally:
+        wait_for_all_tracers()  # 프로그램이 끝나기 전에 추적 기록을 다 보냅니다
+    print("추적을 보냈어요. LangSmith 화면에서 확인하세요.")
 ```
 
 **실행**
 
 ```bash
-python -m scripts.subagent_fake
+python -m scripts.trace_hello
 ```
 
-**실제 출력**
+**화면에서 확인한 것** (터미널 출력은 이 단계 기록에 남기지 못했습니다)
 
-```text
-[1. 계산을 맡김] 질문: 17 곱하기 23은 얼마야?
- 팀장이 받은 보고: ask_calc_expert -> 391입니다.
- 팀장의 최종 답: 17 곱하기 23은 391입니다.
- 모델 호출 횟수: 팀장 2 / 계산 전문가 2 / 문서 전문가 0 / 합계 4
+| 확인                                     | 결과                                                                                                  |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `shop-assistan` > Tracing의 `local` 환경 | `ChatAnthropic` 한 줄이 생김 (초록 체크 = 성공)                                                       |
+| Input / Output                           | `human: 쇼핑몰 안내 도우미…` / `ai: 안녕하세요, 저는 쇼핑몰 …` (질문과 답이 서버에 **그대로 저장됨**) |
+| 화면 상단 `Retention`                    | `14d` 로 표시됨 (보관 기간으로 보이나 문서로 확인하지는 않았다)                                       |
 
-[2. 아무에게도 안 맡김] 질문: 안녕하세요
- 팀장이 받은 보고: (없음)
- 팀장의 최종 답: 안녕하세요! 무엇을 도와드릴까요?
- 모델 호출 횟수: 팀장 1 / 계산 전문가 0 / 문서 전문가 0 / 합계 1
+### 실습 3. Agent 전체를 추적하고 장부와 대조하기
 
-[3. 두 전문가에게 한 번에 맡김] 질문: 배송비 규정을 찾아서 25000원 상품의 총액을 알려 줘.
- 팀장이 받은 보고: ask_doc_expert -> 배송비는 3,000원이고 30,000원 이상이면 무료입니다.
- 팀장이 받은 보고: ask_calc_expert -> 28000입니다.
- 팀장의 최종 답: 배송비는 3,000원이어서 총액은 28,000원입니다.
- 모델 호출 횟수: 팀장 2 / 계산 전문가 2 / 문서 전문가 2 / 합계 6
-```
+43단계의 단일 Agent와 팀장+전문가를 같은 네 질문으로 돌리면서, 추적에 이름표(`tags`)와 메모(`metadata`)를 붙입니다. `with ls.tracing_context(...)`는 블록 안에서만 설정이 켜집니다. 모델 호출 횟수와 토큰은 43단계의 `UsageCounter`(Claude 호출이 끝날 때마다 숫자를 더하는 장부)로 같이 셉니다. 이 파일은 `enable_tracing`을 `chatbot.py`에서 가져옵니다(실습 5).
 
-계산 한 번을 시키는 데 Claude를 4번 부릅니다(팀장 2 + 전문가 2). 전문가를 거칠 때마다 **호출이 곱해지는** 구조입니다.
-
-### 실습 2. 진짜 Claude로 팀장과 전문가 돌리기
-
-계산 전문가는 `tools`(곱셈, 덧셈, 나눗셈, 글자 수, 시각), 문서 전문가는 42단계의 문서 검색 도구(`search_documents`)를 가집니다. 팀장은 두 전문가를 부르는 도구 2개만 가집니다. 세 Agent의 역할 안내문(`CALC_PROMPT`, `DOC_PROMPT`, `BOSS_PROMPT`)은 실습 5에서 `chatbot.py`로 옮기므로, 아래 코드는 옮긴 뒤의 모습입니다(맨 위 `from chatbot import` 줄).
-
-`make_expert_tool`에 `log`가 더해졌습니다. 전문가가 맡은 일과 쓴 도구를 따로 기록해서, 팀장이 받는 보고에는 없는 **전문가의 중간 과정**을 볼 수 있게 합니다.
-
-**경로:** `scripts/subagent_real.py`
+**경로:** `scripts/trace_agent.py`
 
 ```python
-# 진짜 Claude로 팀장과 전문가(Sub-Agent) 실행하기 (터미널 실습)
-# 실행: python -m scripts.subagent_real
+# 단일 Agent와 팀장+전문가의 실행 과정을 LangSmith로 추적하기 (터미널 실습)
+# 실행: python -m scripts.trace_agent
 
 import getpass
 import tomllib
 
 import anthropic
-from langchain.agents import create_agent
-from langchain_anthropic import ChatAnthropic
-from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.tools import tool
-from supabase import create_client
-from supabase_auth.errors import AuthError
-
-from chatbot import (BOSS_PROMPT, CALC_PROMPT, DOC_PROMPT, auth_sign_in, auth_sign_out, create_gemini_client,
-                     get_message_text, make_doc_llm, tools)
-from scripts.agent_docs import make_doc_search_tool
-
-def make_expert_tool(name, description, expert, log):
-    # 전문가 Agent를 도구 하나로 포장합니다. 전문가가 한 일은 log에 따로 기록합니다. (3단계 함수에 기록 기능을 더함)
-    @tool(name, description=description)
-    def ask_expert(task: str) -> str:
-        result = expert.invoke({"messages": [{"role": "user", "content": task}]}, config={"recursion_limit": 25})
-        used = []
-        for message in result["messages"]:
-            if isinstance(message, AIMessage):
-                for tool_call in message.tool_calls:
-                    used.append(f"{tool_call['name']}({tool_call['args']})")
-        log.append({"expert": name, "task": task, "used": used})
-        return get_message_text(result["messages"][-1])
-
-    return ask_expert
-
-def build_team(boss_llm, calc_llm, doc_llm, search_tool, log):
-    # 계산 전문가, 문서 전문가, 팀장을 만들어 팀장을 돌려줍니다.
-    calc_expert = create_agent(model=calc_llm, tools=tools, system_prompt=CALC_PROMPT)
-    doc_expert = create_agent(model=doc_llm, tools=[search_tool], system_prompt=DOC_PROMPT)
-    boss_tools = [
-        make_expert_tool("ask_calc_expert", "계산, 지금 시각, 글자 수 세기를 계산 전문가에게 맡깁니다.", calc_expert, log),
-        make_expert_tool("ask_doc_expert", "쇼핑몰 규정(배송, 환불, 교환, 회원 등급)을 문서 전문가에게 물어봅니다.", doc_expert, log),
-    ]
-    return create_agent(model=boss_llm, tools=boss_tools, system_prompt=BOSS_PROMPT)
-
-def ask_boss(boss, question):
-    # 돌려주는 값: (팀장의 최종 답, 팀장이 받은 보고 목록 [(전문가 이름, 보고 글)])
-    final = boss.invoke({"messages": [{"role": "user", "content": question}]}, config={"recursion_limit": 50})
-    reports = []
-    for message in final["messages"]:
-        if isinstance(message, ToolMessage):
-            reports.append((message.name, get_message_text(message)))
-    answer = get_message_text(final["messages"][-1])
-    if answer == "":
-        answer = "답을 만들지 못했어요."
-    return answer, reports
-
-QUESTIONS = [
-    "17 곱하기 23은 얼마야?",
-    "교환은 어떤 경우에 되나요?",
-    "문서에서 배송비 규정을 찾아서, 25000원짜리 상품 하나를 사면 상품값과 배송비를 합쳐 얼마인지 계산해 줘.",
-    "오늘 서울 날씨는 어때요?",
-]
-
-if __name__ == "__main__":
-    with open(".streamlit/secrets.toml", "rb") as f:
-        secrets = tomllib.load(f)
-    gemini = create_gemini_client(secrets["GEMINI_API_KEY"])
-    supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
-    llm = ChatAnthropic(model="claude-haiku-5-5", api_key=secrets["ANTHROPIC_API_KEY"], max_tokens=1000)
-
-    expert_log = []
-    doc_log = []
-    search_tool = make_doc_search_tool(gemini, supabase, make_doc_llm(llm), doc_log)
-    boss = build_team(llm, llm, llm, search_tool, expert_log)
-
-    email = input("이메일: ").strip()
-    password = getpass.getpass("비밀번호: ")
-    try:
-        auth_sign_in(supabase, email, password)
-    except AuthError as e:
-        print("로그인에 실패했어요:", e)
-        raise SystemExit(1)
-
-    try:
-        for question in QUESTIONS:
-            expert_log.clear()
-            doc_log.clear()
-            print(f"\n질문: {question}")
-            answer, reports = ask_boss(boss, question)
-            for item in expert_log:
-                used = ", ".join(item["used"]) if item["used"] else "(도구 안 씀)"
-                print(f" [{item['expert']}] 맡은 일: {item['task']} / 쓴 도구: {used}")
-            for name, text in reports:
-                print(f" 팀장이 받은 보고: {name} -> {text}")
-            if len(reports) == 0:
-                print(" 팀장이 받은 보고: (없음)")
-            print(f"답: {answer}")
-            for item in doc_log:
-                print(f" 문서 검색 안쪽 Claude: 상태 {item['status']} / 입력 {item['in']} / 출력 {item['out']}")
-    except anthropic.APIError as e:
-        print("Claude 호출 중 오류가 났어요:", e)
-
-    auth_sign_out(supabase)
-```
-
-**실행** (이메일과 비밀번호를 직접 입력하므로 다른 명령과 함께 붙여넣지 않고 혼자 실행합니다)
-
-```bash
-python -m scripts.subagent_real
-```
-
-**실제 출력**
-
-```text
-질문: 17 곱하기 23은 얼마야?
- [ask_calc_expert] 맡은 일: 17 곱하기 23은 얼마인지 계산해 주세요. / 쓴 도구: multiply({'a': 17, 'b': 23})
- 팀장이 받은 보고: ask_calc_expert -> 17 곱하기 23은 391입니다.
-답: 17 곱하기 23은 **391**입니다.
-
-질문: 교환은 어떤 경우에 되나요?
- [ask_doc_expert] 맡은 일: 쇼핑몰 교환 규정을 알려주세요. 교환이 가능한 경우와 불가능한 경우, 교환 신청 기간, 조건(상품 상태, 배송비 부담 등)을 포함해 주세요. / 쓴 도구: search_documents({'question': '쇼핑몰 교환 규정: 교환이 가능한 경우와 불가능한 경우, 교환 신청 기간, 상품 상태 조건, 배송비 부담'}), search_documents({'question': '교환이 불가능한 경우와 교환 상품의 상태 조건(사용 여부, 포장, 택 등)은 무엇인가요?'})
- 팀장이 받은 보고: ask_doc_expert -> 쇼핑몰 안내 문서에서 찾은 교환 규정은 다음과 같습니다.
-
-**1. 교환 가능한 경우**
-- 상품이 불량이거나 잘못 배송된 경우
-
-**2. 교환 신청 기간**
-- 상품을 받은 날부터 30일 안
-
-**3. 배송비 부담**
-- 불량이거나 잘못 배송된 경우: 초록상점이 부담합니다.
-- 단순 변심으로 교환하는 경우: 왕복 배송비 6,000원을 고객이 부담합니다.
-
-**확인되지 않은 내용**
-- **교환이 불가능한 경우**: 문서에서 찾지 못했습니다.
-- **상품 상태 조건**(사용 여부, 포장, 택 등): 문서에서 찾지 못했습니다.
-
-이 두 항목은 문서에 없으므로 제가 확인해서 말씀드릴 수 없습니다. 고객센터에 문의하시면 정확한 기준을 확인하실 수 있습니다.
-
-**출처:** docs/shop_guide.txt #3 (교환 및 배송비 관련 항목). 교환 불가 조건과 상품 상태 조건은 별도 검색을 했지만 관련 내용이 없었습니다.
-답: 교환 규정 문서에서 확인된 내용은 다음과 같습니다.
-
-**교환이 되는 경우**
-- 상품이 불량이거나 잘못 배송된 경우
-
-**교환 신청 기간**
-- 상품을 받은 날부터 30일 이내
-
-**배송비**
-- 불량이거나 잘못 배송된 경우: 초록상점이 부담합니다.
-- 단순 변심으로 교환하는 경우: 왕복 배송비 6,000원을 고객이 부담합니다.
-
-문서에 단순 변심 교환의 배송비가 적혀 있으므로 단순 변심 교환도 가능한 것으로 보이지만, 교환 가능 조건에는 불량과 오배송만 나와 있어 명확하지 않습니다. 또한 교환이 불가능한 경우와 상품 상태 조건(사용 여부, 포장, 택 등)은 문서에서 확인되지 않았습니다.
-
-정확한 기준은 고객센터에 문의해 주시면 확인하실 수 있습니다. 교환을 원하시는 상품이 있다면 상황(불량, 오배송, 단순 변심 중 어느 경우인지)을 알려주세요. 그에 맞춰 더 구체적으로 안내해 드리겠습니다.
- 문서 검색 안쪽 Claude: 상태 ok / 입력 1520 / 출력 277
- 문서 검색 안쪽 Claude: 상태 not_found / 입력 1508 / 출력 91
-
-질문: 문서에서 배송비 규정을 찾아서, 25000원짜리 상품 하나를 사면 상품값과 배송비를 합쳐 얼마인지 계산해 줘.
- [ask_doc_expert] 맡은 일: 쇼핑몰 배송비 규정을 찾아 주세요. 기본 배송비, 무료 배송 기준 금액(조건), 조건에 따른 배송비 금액을 정확히 알려 주세요. 특히 상품 금액 25000원일 때 배송비가 얼마인지 확인해 주세요. / 쓴 도구: search_documents({'question': '쇼핑몰 배송비 규정: 기본 배송비, 무료 배송 기준 금액 및 조건, 조건별 배송비'})
- 팀장이 받은 보고: ask_doc_expert -> 상품 금액이 25,000원이면 **배송비는 3,000원**입니다.
-
-**배송비 규정 (출처: docs/shop_guide.txt #2, docs/membership.txt #2)**
-
-- **기본 배송비:** 3,000원
-- **무료 배송 기준:** 30,000원 이상 구매 시 무료
-- **추가 배송비:** 제주 및 도서 산간 지역은 배송비가 2,000원 더 붙습니다.
-- **우수 등급 예외:** 최근 6개월간 100,000원 이상 구매한 우수 등급 회원은 배송비가 항상 무료입니다.
-
-**25,000원 주문에 적용하면**
-
-- 30,000원 미만이므로 무료 배송 기준에 해당하지 않습니다.
-- 일반 지역이면 배송비 3,000원입니다.
-- 제주 또는 도서 산간 지역이면 3,000원에 2,000원이 더해져 5,000원입니다.
-- 우수 등급 회원이면 배송비는 0원입니다.
-
-문서에는 제주 지역 주문이 30,000원 이상일 때처럼 여러 조건이 겹치는 경우의 규정은 없습니다. 그런 경우는 확인할 수 없습니다.
-답: **상품 25,000원 + 배송비 3,000원 = 총 28,000원**입니다.
-
-배송비는 문서(docs/shop_guide.txt #2, docs/membership.txt #2)에 따라 다음과 같이 적용됩니다.
-
-- **기본 배송비:** 3,000원
-- **무료 배송 기준:** 30,000원 이상 구매 시 무료입니다. 25,000원은 이 기준에 못 미칩니다.
-- **제주 및 도서 산간 지역:** 배송비가 2,000원 추가되어 총 5,000원이 되며, 이 경우 합계는 30,000원입니다.
-- **우수 등급 회원:** 최근 6개월간 100,000원 이상 구매한 회원은 배송비가 항상 무료이므로, 이 경우 합계는 25,000원입니다.
-
-문서에는 제주 지역이면서 30,000원 이상 주문하는 등 여러 조건이 겹치는 경우에 대한 규정이 없으니, 그런 상황이라면 고객센터에 확인하시는 것이 좋습니다.
- 문서 검색 안쪽 Claude: 상태 ok / 입력 1450 / 출력 282
-
-질문: 오늘 서울 날씨는 어때요?
- 팀장이 받은 보고: (없음)
-답: 죄송하지만 저는 실시간 날씨 정보를 확인할 수 없어서 오늘 서울 날씨를 정확히 알려드리기 어렵습니다. 기상청 날씨누리(weather.go.kr)나 네이버·카카오 날씨 검색에서 바로 확인하실 수 있습니다.
-
-쇼핑몰 관련해서는 배송, 환불, 교환, 회원 등급 규정이나 주문 건에 대해 도와드릴 수 있습니다. 궁금하신 점이 있으면 말씀해 주세요.
-```
-
-**읽은 것**
-
-- 곱셈은 계산 전문가가 `multiply`로 처리했고, 날씨는 팀장이 아무에게도 맡기지 않고 직접 답했습니다(42단계 단일 Agent와 같은 판단).
-- **팀장이 질문을 부풀렸습니다.** 사용자는 "교환은 어떤 경우에 되나요?"라고 물었는데, 팀장이 문서 전문가에게 "교환이 불가능한 경우, 상품 상태 조건도 포함해 주세요"라고 맡겼습니다. 전문가는 검색을 한 번 더 했고, 그 검색은 `not_found`였습니다(안쪽 Claude 입력 1508 토큰이 빈손). 사람을 한 단계 끼우면 요청이 전달되면서 커집니다.
-- **팀장이 직접 덧셈을 했습니다.** 팀장 안내문에 "직접 계산하지 말라"고 썼지만 배송비 질문에서 계산 전문가를 부르지 않았습니다. 이번에는 답이 맞았습니다. 안내문은 **부탁이지 강제가 아닙니다.**
-- 교환 질문의 최종 답에는 출처가 없습니다(문서 전문가의 보고에는 있었습니다). 출처 표기는 Claude가 매번 다시 쓰므로, 층이 하나 더 생기면 달라질 수 있습니다.
-
-### 실습 3. 단일 Agent와 팀장+전문가 비교하기
-
-같은 네 질문을 두 방식으로 돌려 Claude 호출 횟수, 입력/출력 토큰, 걸린 시간을 잽니다. 모델마다 `UsageCounter`(Claude 호출이 끝날 때마다 `on_llm_end`가 불려 횟수와 토큰을 더하는 장부)를 따로 붙여서, 누가 몇 번 불렀는지 나눠 셉니다. 단일 Agent는 42단계의 `build_tool_agent`를 **진짜 Claude로 처음** 돌립니다.
-
-**경로:** `scripts/compare_single_team.py`
-
-```python
-# 단일 Agent와 팀장+전문가 구조를 같은 질문으로 비교하기: 호출 횟수, 토큰, 시간 (터미널 실습)
-# 실행: python -m scripts.compare_single_team
-
-import getpass
-import time
-import tomllib
-
-import anthropic
-from langchain_anthropic import ChatAnthropic
-from langchain_core.callbacks import BaseCallbackHandler
+import langsmith as ls
+from langchain_core.tracers.langchain import wait_for_all_tracers
 from supabase import create_client
 from supabase_auth.errors import AuthError
 
@@ -433,68 +144,23 @@ from chatbot import (
     auth_sign_out,
     build_tool_agent,
     create_gemini_client,
+    enable_tracing,
     make_doc_llm,
     tools,
 )
 from scripts.agent_docs import SYSTEM_PROMPT, make_doc_search_tool
+from scripts.compare_single_team import UsageCounter, make_llm, measure
 from scripts.subagent_real import QUESTIONS, ask_boss, build_team
 
-# 답에 꼭 들어 있어야 하는 글. 없으면 틀린 답으로 봅니다. (None이면 확인하지 않음)
-MUST_CONTAIN = {
-    "17 곱하기 23은 얼마야?": ["391"],
-    "문서에서 배송비 규정을 찾아서, 25000원짜리 상품 하나를 사면 상품값과 배송비를 합쳐 얼마인지 계산해 줘.": ["28,000", "28000"],
-}
-
-class UsageCounter(BaseCallbackHandler):
-    # Claude를 부를 때마다 횟수와 토큰을 세는 장부입니다. 모델 하나에 하나씩 붙입니다.
-    def __init__(self):
-        self.calls = 0
-        self.in_tokens = 0
-        self.out_tokens = 0
-
-    def reset(self):
-        self.calls = 0
-        self.in_tokens = 0
-        self.out_tokens = 0
-
-    def on_llm_end(self, response, **kwargs):
-        self.calls = self.calls + 1
-        for generations in response.generations:
-            for generation in generations:
-                usage = getattr(generation.message, "usage_metadata", None) or {}
-                self.in_tokens = self.in_tokens + usage.get("input_tokens", 0)
-                self.out_tokens = self.out_tokens + usage.get("output_tokens", 0)
-
-def total(counters):
-    # (호출 횟수, 입력 토큰, 출력 토큰)의 합
-    return (
-        sum(c.calls for c in counters),
-        sum(c.in_tokens for c in counters),
-        sum(c.out_tokens for c in counters),
-    )
-
-def measure(run, counters):
-    # run()을 실행하고 (답, 호출 횟수, 입력 토큰, 출력 토큰, 걸린 초)를 돌려줍니다.
-    for counter in counters:
-        counter.reset()
-    start = time.perf_counter()
-    answer = run()
-    seconds = time.perf_counter() - start
-    calls, in_tokens, out_tokens = total(counters)
-    return answer, calls, in_tokens, out_tokens, seconds
-
-def is_correct(question, answer):
-    words = MUST_CONTAIN.get(question)
-    if words is None:
-        return "-"
-    return "O" if any(word in answer for word in words) else "X"
-
-def make_llm(api_key, counter):
-    return ChatAnthropic(model="claude-haiku-5-5", api_key=api_key, max_tokens=1000, callbacks=[counter])
+def run_labeled(label, question, run):
+    # run()을 실행하는 동안 만들어지는 추적에 이름표(tags)와 메모(metadata)를 붙입니다.
+    with ls.tracing_context(tags=[label], metadata={"question": question}):
+        return run()
 
 if __name__ == "__main__":
     with open(".streamlit/secrets.toml", "rb") as f:
         secrets = tomllib.load(f)
+    enable_tracing(secrets)
     key = secrets["ANTHROPIC_API_KEY"]
     gemini = create_gemini_client(secrets["GEMINI_API_KEY"])
     supabase = create_client(secrets["SUPABASE_URL"], secrets["SUPABASE_PUBLISHABLE_KEY"])
@@ -517,50 +183,34 @@ if __name__ == "__main__":
         print("로그인에 실패했어요:", e)
         raise SystemExit(1)
 
-    sums = {"단일": [0, 0, 0, 0.0], "팀장+전문가": [0, 0, 0, 0.0]}
     try:
         for question in QUESTIONS:
             print(f"\n질문: {question}")
 
-            holder = {}
-            def run_single():
-                answer, steps, in_tokens, out_tokens = ask_tool_agent(single, question)
-                holder["agent_in"] = in_tokens
-                return answer
-            answer, calls, in_t, out_t, sec = measure(run_single, [single_c, single_inner_c])
-            check = "일치" if holder["agent_in"] == single_c.in_tokens else "불일치"
-            print(f" 단일      : Claude {calls}번 / 입력 {in_t} / 출력 {out_t} / {sec:.1f}초 / 정답 포함 {is_correct(question, answer)}"
-                  f" (Agent 본인 {single_c.calls}번, 안쪽 {single_inner_c.calls}번, 토큰 검산 {check})")
-            for i, value in enumerate([calls, in_t, out_t, sec]):
-                sums["단일"][i] = sums["단일"][i] + value
+            answer, calls, in_t, out_t, sec = measure(
+                lambda: run_labeled("single", question, lambda: ask_tool_agent(single, question)[0]),
+                [single_c, single_inner_c],
+            )
+            print(f" 단일      : Claude {calls}번 / 입력 {in_t} / 출력 {out_t} / {sec:.1f}초")
 
             answer, calls, in_t, out_t, sec = measure(
-                lambda: ask_boss(boss, question)[0], [boss_c, calc_c, doc_c, team_inner_c]
+                lambda: run_labeled("team", question, lambda: ask_boss(boss, question)[0]),
+                [boss_c, calc_c, doc_c, team_inner_c],
             )
-            print(f" 팀장+전문가: Claude {calls}번 / 입력 {in_t} / 출력 {out_t} / {sec:.1f}초 / 정답 포함 {is_correct(question, answer)}"
-                  f" (팀장 {boss_c.calls}, 계산 {calc_c.calls}, 문서 {doc_c.calls}, 안쪽 {team_inner_c.calls}번)")
-            for i, value in enumerate([calls, in_t, out_t, sec]):
-                sums["팀장+전문가"][i] = sums["팀장+전문가"][i] + value
+            print(f" 팀장+전문가: Claude {calls}번 / 입력 {in_t} / 출력 {out_t} / {sec:.1f}초")
     except anthropic.APIError as e:
         print("Claude 호출 중 오류가 났어요:", e)
-
-    print("\n네 질문 합계")
-    for name, (calls, in_t, out_t, sec) in sums.items():
-        print(f" {name}: Claude {calls}번 / 입력 {in_t} / 출력 {out_t} / {sec:.1f}초")
-    single_total = sums["단일"][1] + sums["단일"][2]
-    team_total = sums["팀장+전문가"][1] + sums["팀장+전문가"][2]
-    if single_total > 0:
-        print(f" 토큰(입력+출력) 비율: 팀장+전문가가 단일의 {team_total / single_total:.1f}배")
-    if sums["단일"][3] > 0:
-        print(f" 시간 비율: 팀장+전문가가 단일의 {sums['팀장+전문가'][3] / sums['단일'][3]:.1f}배")
+    finally:
+        wait_for_all_tracers()  # 프로그램이 끝나기 전에 추적 기록을 다 보냅니다
 
     auth_sign_out(supabase)
+    print("\n추적을 보냈어요. LangSmith 화면에서 확인하세요.")
 ```
 
-**실행** (이메일과 비밀번호를 직접 입력하므로 혼자 실행합니다. 몇 분 걸릴 수 있습니다)
+**실행** (이메일과 비밀번호를 직접 입력하므로 혼자 실행합니다)
 
 ```bash
-python -m scripts.compare_single_team
+python -m scripts.trace_agent
 ```
 
 **실제 출력** (이메일은 가렸습니다)
@@ -570,324 +220,265 @@ python -m scripts.compare_single_team
 비밀번호:
 
 질문: 17 곱하기 23은 얼마야?
- 단일      : Claude 2번 / 입력 2132 / 출력 85 / 1.4초 / 정답 포함 O (Agent 본인 2번, 안쪽 0번, 토큰 검산 일치)
- 팀장+전문가: Claude 4번 / 입력 3168 / 출력 220 / 3.2초 / 정답 포함 O (팀장 2, 계산 2, 문서 0, 안쪽 0번)
+ 단일      : Claude 2번 / 입력 2132 / 출력 85 / 1.5초
+ 팀장+전문가: Claude 4번 / 입력 3198 / 출력 250 / 3.3초
 
 질문: 교환은 어떤 경우에 되나요?
- 단일      : Claude 3번 / 입력 3741 / 출력 427 / 3.9초 / 정답 포함 - (Agent 본인 2번, 안쪽 1번, 토큰 검산 일치)
- 팀장+전문가: Claude 5번 / 입력 4943 / 출력 1363 / 8.7초 / 정답 포함 - (팀장 2, 계산 0, 문서 2, 안쪽 1번)
+ 단일      : Claude 3번 / 입력 3736 / 출력 418 / 4.1초
+ 팀장+전문가: Claude 7번 / 입력 8339 / 출력 1876 / 9.4초
 
 질문: 문서에서 배송비 규정을 찾아서, 25000원짜리 상품 하나를 사면 상품값과 배송비를 합쳐 얼마인지 계산해 줘.
- 단일      : Claude 4번 / 입력 5299 / 출력 724 / 5.4초 / 정답 포함 O (Agent 본인 3번, 안쪽 1번, 토큰 검산 일치)
- 팀장+전문가: Claude 5번 / 입력 5211 / 출력 1467 / 10.4초 / 정답 포함 O (팀장 2, 계산 0, 문서 2, 안쪽 1번)
+ 단일      : Claude 4번 / 입력 5349 / 출력 746 / 5.3초
+ 팀장+전문가: Claude 5번 / 입력 4856 / 출력 1141 / 8.5초
 
 질문: 오늘 서울 날씨는 어때요?
- 단일      : Claude 1번 / 입력 1030 / 출력 260 / 1.6초 / 정답 포함 - (Agent 본인 1번, 안쪽 0번, 토큰 검산 일치)
- 팀장+전문가: Claude 1번 / 입력 674 / 출력 335 / 2.2초 / 정답 포함 - (팀장 1, 계산 0, 문서 0, 안쪽 0번)
+ 단일      : Claude 1번 / 입력 1030 / 출력 271 / 1.7초
+ 팀장+전문가: Claude 1번 / 입력 674 / 출력 353 / 2.3초
 
-네 질문 합계
- 단일: Claude 10번 / 입력 12202 / 출력 1496 / 12.2초
- 팀장+전문가: Claude 15번 / 입력 13996 / 출력 3385 / 24.4초
- 토큰(입력+출력) 비율: 팀장+전문가가 단일의 1.3배
- 시간 비율: 팀장+전문가가 단일의 2.0배
+추적을 보냈어요. LangSmith 화면에서 확인하세요.
 ```
 
-| 질문          | 방식        | Claude 호출 | 입력  | 출력 | 시간   |
-| ------------- | ----------- | ----------- | ----- | ---- | ------ |
-| 17 곱하기 23  | 단일        | 2           | 2132  | 85   | 1.4초  |
-|               | 팀장+전문가 | 4           | 3168  | 220  | 3.2초  |
-| 교환          | 단일        | 3           | 3741  | 427  | 3.9초  |
-|               | 팀장+전문가 | 5           | 4943  | 1363 | 8.7초  |
-| 배송비 + 계산 | 단일        | 4           | 5299  | 724  | 5.4초  |
-|               | 팀장+전문가 | 5           | 5211  | 1467 | 10.4초 |
-| 서울 날씨     | 단일        | 1           | 1030  | 260  | 1.6초  |
-|               | 팀장+전문가 | 1           | 674   | 335  | 2.2초  |
-| **합계**      | 단일        | 10          | 12202 | 1496 | 12.2초 |
-|               | 팀장+전문가 | 15          | 13996 | 3385 | 24.4초 |
+**LangSmith 화면**
 
-**읽은 것** (한 번 잰 값이라 다시 돌리면 달라집니다)
+- 목록에 `LangGraph` 줄이 8개 생겼습니다(질문 4개 × 2방식). 이름이 모두 `LangGraph`라 구분이 어렵습니다(`create_agent`가 만드는 그래프 이름). 입력이 `user:`로 시작하는 줄이 팀장+전문가, `human:`으로 시작하는 줄이 단일 Agent였습니다.
+- `17 곱하기 23은 얼마야?`의 팀 줄을 열면 아래 나무가 보였습니다.
 
-- 도구 6개짜리 이 예제에서는 단일 Agent가 **더 빠르고(2.0배), 토큰도 적었고(1.3배), 정답은 같았습니다.** 문서가 "도구가 적으면 Agent 하나"를 권하는 것과 맞는 결과입니다.
-- 가장 큰 차이는 **출력 토큰(2.3배)**입니다. 전문가가 보고서를 쓰고 팀장이 다시 풀어 쓰기 때문입니다(교환 질문 출력 427 → 1363).
-- 입력 토큰은 항상 늘지는 않았습니다. 위임이 필요 없는 날씨 질문은 팀장이 더 적었습니다(674 대 1030). 팀장은 도구가 2개뿐이라 매 호출에 실리는 도구 설명이 짧기 때문으로 **추정**합니다(따로 재지는 않았습니다).
-- 배송비 질문에서 팀장은 이번에도 계산 전문가를 부르지 않았습니다(실습 2와 같음).
-- `토큰 검산 일치`는 단일 Agent의 `ask_tool_agent` 합계와 장부 합계가 같다는 뜻입니다. 문서 검색 안쪽의 Claude도 장부에 잡힙니다.
-- 한도에 걸리는 경우는 진짜 Claude로 시험하지 못했습니다.
+| 순서 | 화면                                                                                         | 누구                                     |
+| ---- | -------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| 1    | `model` 1.06초 → `claude-haiku-5-5` 토큰 819                                                 | 팀장이 "계산 전문가에게 맡기겠다"고 결정 |
+| 2    | `tools` > `ask_calc_expert` 1.72초 (안에 `model` 0.95초/874, `multiply`, `model` 0.76초/897) | 계산 전문가                              |
+| 3    | `model` 0.54초 → 토큰 858                                                                    | 팀장이 보고를 받아 최종 답 작성          |
 
-### 실습 4. 팀 구조의 안전장치
+**우리 장부와 LangSmith 숫자는 같았습니다.**
 
-팀 구조에서만 생기는 위험을 가짜 Claude로 일부러 일으킵니다. API 비용이 없습니다.
+| 항목        | LangSmith 화면               | 터미널(`UsageCounter`)      |
+| ----------- | ---------------------------- | --------------------------- |
+| Claude 호출 | 4번 (819, 874, 897, 858)     | `Claude 4번`                |
+| 토큰 합계   | 819 + 874 + 897 + 858 = 3448 | 입력 3198 + 출력 250 = 3448 |
+| 시간        | 1.06 + 1.72 + 0.54 = 3.32초  | `3.3초`                     |
 
-| 새로 나오는 것          | 하는 일                                                                                                               |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `CallBudget`            | 팀 전체가 Claude를 부를 수 있는 횟수 장부. 모든 모델에 같은 장부를 붙인다                                             |
-| `raise_error = True`    | 콜백 안에서 난 오류를 삼키지 않고 위로 올려 보낸다. 이 줄을 끄면 오류 로그만 찍히고 팀이 계속 돈다(샌드박스에서 확인) |
-| `check_no_nesting`      | 전문가에게 다른 전문가(`ask_`로 시작하는 도구)를 주면 막는다                                                          |
-| `build_safe_team`       | 팀장과 전문가를 모두 `build_tool_agent`(호출 한도 + 도구 오류 처리)로 만든다                                          |
-| `make_safe_expert_tool` | 전문가를 한도와 오류 처리가 있는 `ask_tool_agent`로 실행한다                                                          |
+**읽은 것**
 
-이 함수들은 실습 5에서 `chatbot.py`로 옮기므로, 실험 파일은 가져다 쓰는 코드만 남습니다.
+- 네 질문 합계는 단일이 10번 / 입력 12247 / 출력 1520 / 약 12.6초, 팀이 17번 / 입력 17067 / 출력 3620 / 약 23.5초입니다. 토큰(입력+출력)은 팀이 약 1.5배, 시간은 약 1.9배입니다(43단계 측정은 1.3배, 2.0배). 시간 합계는 질문별 반올림 값을 더한 것입니다.
+- **팀 구조는 실행마다 더 흔들립니다.** 교환 질문에서 팀은 43단계 측정에서 5번 / 입력 4943이었는데 이번에는 7번 / 입력 8339였습니다. 단일은 3741 → 3736으로 거의 같았습니다. 이유는 추적 화면으로 더 확인해야 합니다.
+- 도구를 쓰지 않는 날씨 질문의 입력은 두 번 모두 1030(단일), 674(팀)로 같았습니다.
+- 코드를 따로 쓰지 않아도 호출마다의 시간과 토큰, 도구에 넘긴 값(`task: 17 곱하기 23은 얼마인지 계산해 주세요.`)이 화면에 보입니다. 우리 장부는 합계만 알려 줍니다.
 
-**경로:** `scripts/subagent_safety.py`
+### 실습 4. 이름 붙이기와 입력·출력 숨기기
+
+`create_agent(..., name="...")`으로 추적 이름을 정합니다. 숨기기는 환경변수 3개를 켜는 것입니다. 이 설정은 **그 프로그램이 실행되는 동안에만** 적용되므로 따로 끌 필요가 없습니다. 터미널에서 파일 이름 뒤에 적은 글자는 `sys.argv`로 읽습니다(`open` 또는 `hide`). 전화번호 `010-0000-0000`은 일부러 만든 가짜 값입니다.
+
+숨기기가 실제로 데이터를 빼는지 확인하려고, 프로그램이 내보내는 데이터를 제 컴퓨터의 임시 서버로 받아 열어 봤습니다(가짜 Claude 사용, LangSmith 서버가 아님).
+
+| 설정                          | 확인한 결과                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------ |
+| 숨기지 않음                   | 전송 데이터에 전화번호가 **그대로 들어 있음**                                              |
+| `HIDE_INPUTS`, `HIDE_OUTPUTS` | 질문과 답 글자가 **사라짐**                                                                |
+| 위 둘만 켠 상태               | 메모(`metadata`)에 넣은 글자는 **그대로 전송됨** → `LANGSMITH_HIDE_METADATA`도 켜야 사라짐 |
+| 이름(`name`), 이름표(`tags`)  | 숨기기를 켜도 **그대로 전송됨**                                                            |
+| Claude API 키                 | 전송 데이터에 **들어 있지 않음**                                                           |
+
+**경로:** `scripts/trace_hide.py`
 
 ```python
-# 팀장+전문가 구조의 안전장치 실험 (터미널 실습, API 호출 없음)
-# 실행: python -m scripts.subagent_safety
+# 추적에 이름을 붙이고, 질문과 답을 LangSmith에 보내지 않게 숨기기 (터미널 실습)
+# 실행: python -m scripts.trace_hide open   (그대로 보냄)
+#       python -m scripts.trace_hide hide   (입력, 출력, 메모를 숨김)
 
-from chatbot import CallBudget, ask_safe_boss, build_safe_team, check_no_nesting, make_safe_expert_tool, multiply
-from scripts.agent_lib_test import ScriptedClaude, call, reply
-from scripts.subagent_fake import search_documents
-from scripts.subagent_real import ask_boss as ask_plain_boss
-from scripts.subagent_real import build_team as build_plain_team
+import sys
+import tomllib
 
-def endless(tool_name, args):
-    # 같은 도구를 끝없이 부탁하는 가짜 답 목록 (번호만 바뀜)
-    return [reply(calls=[call(tool_name, args(n), n)]) for n in range(1, 80)]
+import anthropic
+import langsmith as ls
+from langchain.agents import create_agent
+from langchain_anthropic import ChatAnthropic
+from langchain_core.tracers.langchain import wait_for_all_tracers
 
-def show_plain(label, run):
-    try:
-        answer, reports = run()
-        print(f" {label}: 정상 종료 / 보고 {len(reports)}개")
-    except Exception as e:
-        print(f" {label}: 프로그램 오류 {type(e).__name__}")
+from chatbot import enable_hiding, enable_tracing, get_message_text, tools
+
+QUESTION = "제 전화번호는 010-0000-0000이에요. 그리고 17 곱하기 23은 얼마예요?"
 
 if __name__ == "__main__":
-    print("[1] 전문가 안에서 도구가 예외를 낼 때 (0으로 나누기)")
-    def zero_models():
-        boss = ScriptedClaude(replies=[reply(calls=[call("ask_calc_expert", {"task": "1을 0으로 나눠 주세요"}, 1)]),
-                                       reply("계산할 수 없다고 합니다.")])
-        calc = ScriptedClaude(replies=[reply(calls=[call("divide", {"a": 1, "b": 0}, 1)]), reply("0으로는 나눌 수 없어요.")])
-        return boss, calc, ScriptedClaude(replies=[])
-    boss_m, calc_m, doc_m = zero_models()
-    show_plain("보호 없음(4단계 팀)", lambda: ask_plain_boss(build_plain_team(boss_m, calc_m, doc_m, search_documents, []), "q"))
-    boss_m, calc_m, doc_m = zero_models()
-    answer, reports = ask_safe_boss(build_safe_team(boss_m, calc_m, doc_m, search_documents, []), "q")
-    print(f" 보호 있음: 정상 종료 / 보고: {reports[0][1]}")
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode not in ("open", "hide"):
+        print("사용법: python -m scripts.trace_hide open  또는  python -m scripts.trace_hide hide")
+        raise SystemExit(1)
 
-    print("\n[2] 전문가가 도구를 끝없이 부탁할 때")
-    def endless_expert_models():
-        boss = ScriptedClaude(replies=[reply(calls=[call("ask_calc_expert", {"task": "계산해 주세요"}, 1)]),
-                                       reply("전문가가 끝내지 못했다고 합니다.")])
-        calc = ScriptedClaude(replies=endless("multiply", lambda n: {"a": n, "b": 2}))
-        return boss, calc, ScriptedClaude(replies=[])
-    boss_m, calc_m, doc_m = endless_expert_models()
-    show_plain("보호 없음(4단계 팀)", lambda: ask_plain_boss(build_plain_team(boss_m, calc_m, doc_m, search_documents, []), "q"))
-    boss_m, calc_m, doc_m = endless_expert_models()
-    answer, reports = ask_safe_boss(build_safe_team(boss_m, calc_m, doc_m, search_documents, []), "q")
-    print(f" 보호 있음: 정상 종료 / 보고: {reports[0][1]} / 전문가 Claude 호출 {calc_m.count}번")
+    with open(".streamlit/secrets.toml", "rb") as f:
+        secrets = tomllib.load(f)
+    enable_tracing(secrets)
+    if mode == "hide":
+        enable_hiding()
 
-    print("\n[3] 팀장과 전문가가 모두 끝없이 반복할 때 (Claude 호출 횟수)")
-    def endless_team_models(budget=None):
-        callbacks = [budget] if budget is not None else []
-        boss = ScriptedClaude(replies=endless("ask_calc_expert", lambda n: {"task": f"{n}번째 일"}), callbacks=callbacks)
-        calc = ScriptedClaude(replies=endless("multiply", lambda n: {"a": n, "b": 2}), callbacks=callbacks)
-        return boss, calc, ScriptedClaude(replies=[], callbacks=callbacks)
-    boss_m, calc_m, doc_m = endless_team_models()
-    answer, reports = ask_safe_boss(build_safe_team(boss_m, calc_m, doc_m, search_documents, []), "q")
-    print(f" 예산 없음: {answer} / Claude 호출 합계 {boss_m.count + calc_m.count + doc_m.count}번 (팀장 {boss_m.count}, 계산 {calc_m.count})")
-    budget = CallBudget(max_calls=12)
-    boss_m, calc_m, doc_m = endless_team_models(budget)
-    answer, reports = ask_safe_boss(build_safe_team(boss_m, calc_m, doc_m, search_documents, []), "q", budget)
-    print(f" 예산 12번: {answer} / Claude 호출 합계 {boss_m.count + calc_m.count + doc_m.count}번 (팀장 {boss_m.count}, 계산 {calc_m.count})")
-
-    print("\n[4] 전문가에게 다른 전문가를 도구로 주려 할 때")
+    llm = ChatAnthropic(model="claude-haiku-5-5", api_key=secrets["ANTHROPIC_API_KEY"], max_tokens=300)
+    agent = create_agent(
+        model=llm,
+        tools=tools,
+        system_prompt="당신은 친절한 한국어 도우미입니다. 계산은 도구로 확인해서 답하세요.",
+        name=f"hide_test_{mode}",  # 추적 화면에 보이는 이름
+    )
     try:
-        check_no_nesting([multiply, make_safe_expert_tool("ask_other_expert", "다른 전문가", None, [])])
-    except ValueError as e:
-        print(" 막힘:", e)
+        with ls.tracing_context(tags=[mode], metadata={"mode": mode}):
+            result = agent.invoke({"messages": [{"role": "user", "content": QUESTION}]}, config={"recursion_limit": 25})
+        print("답:", get_message_text(result["messages"][-1]))
+    except anthropic.APIError as e:
+        print("Claude 호출 중 오류가 났어요:", e)
+    finally:
+        wait_for_all_tracers()  # 프로그램이 끝나기 전에 추적 기록을 다 보냅니다
+    print(f"추적을 보냈어요 ({mode}). LangSmith 화면에서 hide_test_{mode}를 찾으세요.")
 ```
 
-**실행**
+**실행** (하나씩 따로)
 
 ```bash
-python -m scripts.subagent_safety
+python -m scripts.trace_hide open
+```
+
+```bash
+python -m scripts.trace_hide hide
 ```
 
 **실제 출력**
 
 ```text
-[1] 전문가 안에서 도구가 예외를 낼 때 (0으로 나누기)
- 보호 없음(4단계 팀): 프로그램 오류 ZeroDivisionError
- 보호 있음: 정상 종료 / 보고: 0으로는 나눌 수 없어요.
+$ python -m scripts.trace_hide open
+답: 전화번호 010-0000-0000 잘 알겠습니다.
 
-[2] 전문가가 도구를 끝없이 부탁할 때
- 보호 없음(4단계 팀): 프로그램 오류 GraphRecursionError
- 보호 있음: 정상 종료 / 보고: 5바퀴를 돌아도 끝나지 않아서 멈췄어요. / 전문가 Claude 호출 5번
+17 곱하기 23은 **391**입니다.
+추적을 보냈어요 (open). LangSmith 화면에서 hide_test_open를 찾으세요.
 
-[3] 팀장과 전문가가 모두 끝없이 반복할 때 (Claude 호출 횟수)
- 예산 없음: 5바퀴를 돌아도 끝나지 않아서 멈췄어요. / Claude 호출 합계 30번 (팀장 5, 계산 25)
-Error in CallBudget.on_chat_model_start callback: BudgetExceeded('Claude 호출 예산 12번을 넘었어요.')
- 예산 12번: Claude 호출 예산(12번)을 넘겨서 멈췄어요. / Claude 호출 합계 12번 (팀장 2, 계산 10)
+$ python -m scripts.trace_hide hide
+답: 알려주신 전화번호는 010-0000-0000으로 기록해 두었습니다.
 
-[4] 전문가에게 다른 전문가를 도구로 주려 할 때
- 막힘: 전문가에게 다른 전문가를 도구로 줄 수 없어요: ask_other_expert
+17 곱하기 23은 391입니다.
+추적을 보냈어요 (hide). LangSmith 화면에서 hide_test_hide를 찾으세요.
 ```
 
-(출력의 "4단계 팀"은 이 단계 실습 2의 보호 없는 팀(`build_team`)을 말합니다.)
+`hide` 실행에서 Claude가 "기록해 두었습니다"라고 말했지만, 우리 프로그램에는 전화번호를 저장하는 기능이 없습니다. **하지 않은 일을 한 것처럼 말한 것**입니다.
 
-**읽은 것**
+**`hide_test_hide` 화면에서 확인한 것**
 
-- **[1], [2]** 보호 없는 팀은 전문가 하나의 오류나 끝없는 반복으로 **프로그램 전체가 죽습니다.** 보호 있는 팀은 오류와 한도 초과가 전문가의 **보고**가 되어 팀장에게 전달됩니다.
-- **[3]** 한도만 있으면 한 번의 질문에 Claude를 **30번** 부릅니다. 팀장 5바퀴 × 전문가 바퀴가 곱해지기 때문입니다. `CallBudget`을 붙이면 12번에서 멈춥니다. 중간의 `Error in CallBudget...` 줄은 LangChain이 남기는 기록이며 정상입니다.
-- **[4]** 전문가 안에 전문가가 들어가면 위 곱셈이 더 커지므로 구조로 막습니다.
+| 항목      | 화면                                                                                                                                         |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 이름      | `hide_test_hide` (`LangGraph`가 아님)                                                                                                        |
+| 이름표    | `Tags`에 `hide`                                                                                                                              |
+| `Output`  | 비어 있음                                                                                                                                    |
+| 메모      | `mode` 항목이 없음. `ls_run_depth`와 실행 환경(파이썬 3.12.10, Windows, 라이브러리 버전)만 있음                                              |
+| 나무 구조 | `model` 1.16초 → `ChatAnthropic` → `tools` → `multiply` → `model` 0.85초 → `ChatAnthropic`. 구조, 도구 이름, 걸린 시간은 남아 있음           |
+| 토큰      | `ChatAnthropic` 줄 옆에 **토큰 수가 없음** (실습 3의 팀 트레이스에는 `819` 같은 수가 있었음). 토큰이 출력 안에 들어 있기 때문으로 **추정**함 |
 
-### 실습 5. `chatbot.py`로 옮기기
+`Input` 탭은 이 화면 기록에서 확인하지 못했습니다(위의 임시 서버 확인에서는 질문 글자가 빠졌습니다).
 
-실습 4에서 만든 함수와 프롬프트 3개를 `chatbot.py`로 옮기고, `subagent_real.py`와 `subagent_safety.py`는 `chatbot.py`에서 가져다 쓰도록 고칩니다. 프롬프트가 한 곳에만 있어야 나중에 고칠 때 어긋나지 않습니다.
+숨기면 개인정보는 지키지만, 오류가 났을 때 **무슨 질문과 답이었는지 볼 수 없고 토큰 숫자도 사라집니다.** 비용 분석은 `UsageCounter` 같은 우리 장부가 맡아야 합니다. 또 이름, 이름표, 숨기지 않은 메모는 그대로 올라가므로 **개인정보를 넣지 않습니다.**
 
-`chatbot.py` 위쪽 import에 한 줄을 추가합니다(`from langgraph.errors import GraphRecursionError` 아래).
+### 실습 5. `chatbot.py`로 정리하기
+
+`chatbot.py` 위쪽에 `import os`가 이미 있었습니다(없으면 맨 위에 추가). `build_tool_agent`는 정의 줄 끝에 `name=None`을 더하고, 마지막 `create_agent(...)`에 `name=name`을 더했습니다(이름을 안 주면 이전과 똑같이 동작합니다).
 
 ```python
-from langchain_core.callbacks import BaseCallbackHandler
+def build_tool_agent(llm, tool_list=None, system_prompt=AGENT_SYSTEM_PROMPT,
+                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS, name=None):
+    ...
+    return create_agent(model=llm, tools=tool_list, system_prompt=system_prompt, middleware=middleware, name=name)
 ```
 
-파일 맨 끝에 추가한 코드입니다.
+파일 맨 끝에 추가한 함수입니다.
 
 ```python
-CALC_PROMPT = "당신은 계산 전문가입니다. 계산, 시각, 글자 수는 도구로 확인하고, 결과를 마지막 말에 한두 문장으로 담으세요."
-DOC_PROMPT = (
-    "당신은 쇼핑몰 문서 전문가입니다. 규정은 search_documents 도구로 확인하고, "
-    "찾은 내용과 출처를 마지막 말에 담으세요. 문서에 없으면 없다고 말하세요."
-)
-BOSS_PROMPT = (
-    "당신은 쇼핑몰 안내 팀장입니다. 직접 계산하거나 문서를 찾지 말고, "
-    "계산, 시각, 글자 수는 ask_calc_expert에, 쇼핑몰 규정은 ask_doc_expert에 맡기세요. "
-    "전문가의 보고를 바탕으로 사용자에게 답하세요. 전문가가 필요 없는 질문은 바로 답하세요."
-)
+def enable_tracing(secrets, agent_id="shop-assistan"):
+    # LangSmith 추적을 켭니다. Claude를 처음 부르기 전에 한 번만 호출합니다.
+    os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGSMITH_API_KEY"] = secrets["LANGSMITH_API_KEY"]
+    os.environ["LANGSMITH_ENDPOINT"] = "https://api.smith.langchain.com"
+    os.environ["LANGSMITH_AGENT_ID"] = agent_id
+    os.environ["LANGSMITH_AGENT_ENVIRONMENT"] = "local"
 
-class BudgetExceeded(Exception):
-    pass
-
-class CallBudget(BaseCallbackHandler):
-    # 팀 전체가 Claude를 부를 수 있는 횟수의 예산. 모든 모델에 같은 장부를 붙입니다.
-    raise_error = True  # 예산을 넘으면 오류를 삼키지 않고 위로 올려 보냅니다
-
-    def __init__(self, max_calls):
-        self.max_calls = max_calls
-        self.calls = 0
-
-    def on_chat_model_start(self, serialized, messages, **kwargs):
-        self.calls = self.calls + 1
-        if self.calls > self.max_calls:
-            raise BudgetExceeded(f"Claude 호출 예산 {self.max_calls}번을 넘었어요.")
-
-def check_no_nesting(tool_list):
-    # 전문가에게 다른 전문가(ask_로 시작하는 도구)를 주면 전문가 안에서 또 전문가가 일하게 되므로 막습니다.
-    for t in tool_list:
-        if t.name.startswith("ask_"):
-            raise ValueError(f"전문가에게 다른 전문가를 도구로 줄 수 없어요: {t.name}")
-
-def make_safe_expert_tool(name, description, expert, log):
-    # 전문가를 도구로 포장합니다. 전문가는 한도와 오류 처리가 있는 ask_tool_agent로 실행합니다.
-    @tool(name, description=description)
-    def ask_expert(task: str) -> str:
-        answer, steps, in_tokens, out_tokens = ask_tool_agent(expert, task)
-        used = [f"{s['name']}({s['args']})" for s in steps]
-        log.append({"expert": name, "task": task, "used": used})
-        return answer
-
-    return ask_expert
-
-def build_safe_team(boss_llm, calc_llm, doc_llm, search_tool, log):
-    # 팀장과 전문가 모두 build_tool_agent(호출 한도 + 도구 오류 처리)로 만듭니다.
-    calc_tools = list(tools)
-    doc_tools = [search_tool]
-    check_no_nesting(calc_tools)
-    check_no_nesting(doc_tools)
-    calc_expert = build_tool_agent(calc_llm, tool_list=calc_tools, system_prompt=CALC_PROMPT)
-    doc_expert = build_tool_agent(doc_llm, tool_list=doc_tools, system_prompt=DOC_PROMPT)
-    boss_tools = [
-        make_safe_expert_tool("ask_calc_expert", "계산, 지금 시각, 글자 수 세기를 계산 전문가에게 맡깁니다.", calc_expert, log),
-        make_safe_expert_tool("ask_doc_expert", "쇼핑몰 규정(배송, 환불, 교환, 회원 등급)을 문서 전문가에게 물어봅니다.", doc_expert, log),
-    ]
-    return build_tool_agent(boss_llm, tool_list=boss_tools, system_prompt=BOSS_PROMPT)
-
-def ask_safe_boss(boss, question, budget=None):
-    # 돌려주는 값: (팀장의 최종 답, 팀장이 받은 보고 목록 [(전문가 이름, 보고 글)])
-    try:
-        answer, steps, in_tokens, out_tokens = ask_tool_agent(boss, question)
-    except BudgetExceeded:
-        return f"Claude 호출 예산({budget.max_calls}번)을 넘겨서 멈췄어요.", []
-    return answer, [(s["name"], s["result"]) for s in steps]
+def enable_hiding():
+    # 추적 기록에서 입력(질문), 출력(답), 메모(metadata)를 서버로 보내지 않게 합니다. enable_tracing 다음에 호출합니다.
+    os.environ["LANGSMITH_HIDE_INPUTS"] = "true"
+    os.environ["LANGSMITH_HIDE_OUTPUTS"] = "true"
+    os.environ["LANGSMITH_HIDE_METADATA"] = "true"
 ```
 
 **확인**
 
 ```bash
+python -c "import scripts.trace_agent, scripts.trace_hide; print('가져오기 성공')"
+grep -n "def enable_tracing\|def enable_hiding" chatbot.py scripts/*.py
 python -m scripts.subagent_safety
-python -m scripts.subagent_fake
-grep -n "BOSS_PROMPT = " chatbot.py scripts/*.py
+python -m scripts.trace_hide hide
 ```
 
-`subagent_safety`와 `subagent_fake`의 출력은 위와 같았고, `grep`은 `chatbot.py:1068:BOSS_PROMPT = (` 한 줄만 나왔습니다.
+`가져오기 성공`이 나왔고, `grep`은 `chatbot.py:1129`, `chatbot.py:1137`의 두 줄만 나왔으며, `subagent_safety`는 43단계와 같은 출력, `trace_hide hide`는 정상 동작했습니다.
 
 ---
 
 ### 자주 발생하는 오류
 
-| 증상                                                                        | 원인                                                                                          | 해결                                                     |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `ZeroDivisionError`로 프로그램이 멈춤                                       | `build_team`(보호 없는 팀)은 전문가 안의 도구 예외를 잡지 않음 (실습 4 [1]에서 실제로 확인)   | 전문가를 `build_tool_agent`로 만든다 (`build_safe_team`) |
-| `GraphRecursionError`로 프로그램이 멈춤                                     | 전문가가 도구를 끝없이 부탁함. 보호 없는 팀에는 호출 한도가 없음 (실습 4 [2]에서 실제로 확인) | 전문가에 호출 한도를 건다 (`build_safe_team`)            |
-| `Error in CallBudget.on_chat_model_start callback: ...` 줄이 찍힘           | 예산 초과를 알리는 LangChain의 기록. 팀은 정상적으로 멈춘 것 (실습 4 [3]에서 실제로 확인)     | 정상이므로 조치 없음                                     |
-| 예산을 넘었는데 팀이 멈추지 않고 호출이 계속됨 (샌드박스에서 일부러 일으킴) | `CallBudget`의 `raise_error = True`가 없으면 콜백 오류를 삼킴                                 | `raise_error = True`를 둔다                              |
-| `ModuleNotFoundError: No module named 'chatbot'` (샌드박스에서 일으킴)      | `chatbot.py`를 가져오는 파일을 `python scripts/파일.py`로 실행함                              | `python -m scripts.파일`처럼 `-m`으로 실행한다           |
+| 증상                                                                   | 원인                                                                                                                     | 해결                                                                                          |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `bash: [200~python: command not found` (이 단계에서 실제로 발생)       | 터미널이 붙여넣기를 표시하는 제어 문자 `[200~`가 명령 앞에 끼어 들어옴                                                   | 명령을 직접 입력하거나 `↑`로 불러와 앞뒤의 `[200~`, `~`를 지우고 다시 실행한다                |
+| 키가 `lsv2_tr_`가 아니라 `lsv2_pt_`로 시작함 (이 단계에서 실제로 확인) | 가입 화면이 키를 **자동으로** 만들었고(키 목록에 `Personal`, `Auto created during…`), 추적 전용 키가 아닌 개인 키로 보임 | `Settings` > `API Keys`에서 자동으로 만들어진 키를 삭제하고 **Tracing Only** 키를 새로 만든다 |
+| 스크린샷에 API 키 전체가 찍힘 (이 단계에서 실제로 발생)                | `Create a LangSmith API key` 화면이 키를 그대로 보여 줌                                                                  | 그 키를 **즉시 삭제**하고 새로 만든다. 앞으로 키가 나오는 부분은 가리고 캡처한다              |
+| Agent ID의 철자를 틀림 (`shop-assistan`) (이 단계에서 실제로 발생)     | Agent ID는 만든 뒤 **바꿀 수 없다**고 화면에 적혀 있음                                                                   | 그대로 쓰거나, 새 agent를 하나 더 만들어 ID를 맞춘다                                          |
+| 트레이스 이름이 모두 `LangGraph`로 보임 (이 단계에서 실제로 확인)      | `create_agent`가 만드는 그래프의 기본 이름                                                                               | `create_agent(..., name="...")` 또는 `build_tool_agent(..., name="...")`로 이름을 준다        |
+| 숨기기를 켰는데 질문 글자가 서버로 감 (제 환경에서 일부러 일으킴)      | 질문을 **메모(`metadata`)나 이름표(`tags`)** 안에 넣음. `HIDE_INPUTS`는 입력만 숨김                                      | 메모에는 개인정보를 넣지 않고, 메모도 숨기려면 `LANGSMITH_HIDE_METADATA=true`를 켠다          |
 
 ---
 
 ### 확인 문제
 
-**1.** Sub-Agent 구조에서 팀장은 전문가를 어떻게 부르나요? 팀장은 전문가가 한 일을 어디까지 볼 수 있나요?
+**1.** LangSmith의 **트레이스**란 무엇인가요? 5번 실습의 `17 곱하기 23` 팀 트레이스에는 무엇이 들어 있었나요?
 
 <details>
 <summary>정답 보기</summary>
 
-전문가 Agent를 `@tool` 함수 안에서 `invoke`하도록 **도구로 포장**해서 팀장에게 줍니다. 팀장은 전문가의 **마지막 말(보고) 하나**만 받고, 전문가가 중간에 쓴 도구나 검색은 보지 못합니다. 그래서 `subagent_real.py`는 전문가가 한 일을 `log`에 따로 기록합니다.
+질문 하나가 처리되는 동안 일어난 일 전체의 기록입니다. 팀 트레이스에는 팀장의 Claude 호출 2번, `ask_calc_expert` 도구 안의 계산 전문가 Claude 호출 2번과 `multiply` 도구 호출이 나무 모양으로 들어 있었고, 호출마다 걸린 시간과 토큰이 보였습니다.
 
 </details>
 
-**2.** 계산 한 번을 시키는 데 가짜 Claude 호출이 4번(팀장 2 + 전문가 2)이었습니다. 왜 한 번이 아니라 4번인가요?
+**2.** 추적을 켜려면 최소한 어떤 환경변수가 필요한가요? 왜 Claude를 처음 부르기 **전에** 설정해야 하나요?
 
 <details>
 <summary>정답 보기</summary>
 
-팀장이 "전문가를 부르겠다"고 한 번, 전문가가 "곱셈 도구를 쓰겠다"고 한 번, 전문가가 도구 결과를 보고 보고를 쓰느라 한 번, 팀장이 보고를 보고 최종 답을 쓰느라 한 번 Claude를 부르기 때문입니다. 전문가를 거칠 때마다 호출이 곱해집니다.
+`LANGSMITH_TRACING=true`와 `LANGSMITH_API_KEY`입니다(이 단계에서는 agent를 구분하려고 `LANGSMITH_AGENT_ID`, `LANGSMITH_AGENT_ENVIRONMENT`, `LANGSMITH_ENDPOINT`도 같이 설정). 추적 설정은 Claude 호출이 일어날 때 읽히므로, 호출 뒤에 설정하면 그 호출은 기록되지 않습니다.
 
 </details>
 
-**3.** 이 단계의 측정에서 단일 Agent와 팀장+전문가 중 어느 쪽이 더 빠르고 토큰이 적었나요? 이 결과를 모든 경우에 적용해도 되나요?
+**3.** `lsv2_pt_`로 시작하는 키와 `lsv2_tr_`로 시작하는 키는 무엇이 다른가요? 왜 추적 전용 키를 쓰나요?
 
 <details>
 <summary>정답 보기</summary>
 
-단일 Agent가 더 빨랐고(팀이 2.0배), 토큰도 적었습니다(팀이 1.3배, 출력은 2.3배). 정답은 같았습니다. 하지만 **도구 6개짜리 이 예제를 한 번 잰 값**이라 모든 경우에 적용할 수 없습니다. 문서는 영역이 뚜렷이 나뉘거나 도구가 많을 때 Sub-Agent가 값어치가 생긴다고 설명합니다.
+`lsv2_pt_` 키는 이 단계에서 `Personal`로 표시된 개인 키(만든 사람의 모든 권한을 물려받는 개인 액세스 토큰으로 보임)이고, `lsv2_tr_` 키는 트레이스를 보내고 프로젝트를 만드는 일만 할 수 있는 추적 전용 키입니다. 키가 새어 나갔을 때 피해가 작도록 가장 작은 권한의 키를 씁니다.
 
 </details>
 
-**4.** 팀장 안내문에 "직접 계산하지 말라"고 썼는데도 배송비 질문에서 계산 전문가가 0번 불린 이유는 무엇인가요?
+**4.** `wait_for_all_tracers()`는 왜 `finally` 블록에 넣나요?
 
 <details>
 <summary>정답 보기</summary>
 
-안내문(`system_prompt`)은 Claude에게 하는 **부탁이지 강제가 아니기** 때문입니다. 팀장은 `25,000 + 3,000`을 스스로 계산했습니다. 이번에는 답이 맞았지만, 도구로 확인했다는 보장이 필요하면 코드로 확인하는 장치가 따로 필요합니다.
+LangChain은 추적 기록을 뒤에서 보내기 때문에, 프로그램이 먼저 끝나면 일부 기록이 사라질 수 있습니다. `finally`에 두면 Claude 호출 중 오류가 나도 프로그램이 끝나기 전에 기록을 다 보내도록 기다립니다.
 
 </details>
 
-**5.** 팀장과 전문가에게 각각 "바퀴 수 5번" 한도만 걸었을 때 한 질문에 Claude를 30번 부른 이유는 무엇인가요? 어떻게 막았나요?
+**5.** 입력과 출력 숨기기를 켰는데도 개인정보가 서버에 올라갈 수 있는 경우는 무엇인가요? 숨기면 무엇을 잃나요?
 
 <details>
 <summary>정답 보기</summary>
 
-한도가 각자에게만 걸려 있어서 **곱해졌기** 때문입니다. 팀장 5바퀴 동안 전문가가 한 번 불릴 때마다 전문가가 5바퀴씩 돌아 팀장 5 + 계산 전문가 25 = 30번이었습니다. `CallBudget`을 팀의 모든 모델에 같은 장부로 붙이고 `max_calls=12`를 걸어 12번에서 멈췄습니다.
+개인정보를 **메모(`metadata`)**, **이름표(`tags`)**, **이름(`name`)**에 넣은 경우입니다. 메모는 `LANGSMITH_HIDE_METADATA`를 켜야 숨겨지고, 이름표와 이름은 숨겨지지 않았습니다. 숨기면 오류가 났을 때 어떤 질문과 답이었는지 볼 수 없고, 호출별 토큰 수도 화면에서 사라졌습니다. 비용은 `UsageCounter` 같은 장부로 따로 재야 합니다.
 
 </details>
 
-**6.** `CallBudget`에서 `raise_error = True`는 왜 필요한가요? 전문가 안에 다른 전문가를 못 넣게 하는 `check_no_nesting`은 어떤 위험을 막나요?
+**6.** 5번 실습에서 `UsageCounter` 장부와 LangSmith 화면의 숫자를 대조해서 알게 된 것은 무엇인가요?
 
 <details>
 <summary>정답 보기</summary>
 
-LangChain은 콜백 안에서 난 오류를 기본으로 로그만 남기고 삼킵니다. `raise_error = True`가 있어야 예산 초과 오류가 위로 올라가 팀이 멈춥니다(끄면 호출 30번까지 계속됐습니다). `check_no_nesting`은 전문가 안에서 또 전문가가 일하는 **중첩**을 막아, 호출 횟수가 곱셈으로 더 커지는 것을 구조로 막습니다.
+`17 곱하기 23` 팀 트레이스에서 Claude 호출 4번, 토큰 합계 3448(입력 3198 + 출력 250), 시간 약 3.3초가 두 쪽에서 같았습니다. 직접 만든 장부의 집계가 맞다는 확인이고, 추적 서비스는 이런 숫자를 코드 없이 호출마다 나눠서 보여 준다는 장점이 있습니다.
 
 </details>
 
@@ -895,15 +486,17 @@ LangChain은 콜백 안에서 난 오류를 기본으로 로그만 남기고 삼
 
 ### 핵심 정리
 
-- **Sub-Agent**는 전문가 Agent를 `@tool`로 포장해 팀장에게 도구로 주는 구조다. 팀장은 전문가의 마지막 말만 본다.
-- 전문가를 거칠 때마다 Claude 호출이 곱해진다. 도구 6개짜리 예제에서는 단일 Agent가 더 빠르고(2.0배) 토큰도 적었다(1.3배, 출력 2.3배). 한 번 잰 값이다.
-- 팀장은 질문을 부풀려 전달하기도 하고, 안내문과 달리 직접 계산하기도 한다. 안내문은 부탁이지 강제가 아니다.
-- 팀 구조에서는 전문가의 오류와 끝없는 반복이 프로그램 전체를 멈출 수 있다. 전문가도 `build_tool_agent`로 만들어 오류와 한도를 보고로 바꾼다.
-- 팀 전체의 Claude 호출은 `CallBudget`(`raise_error = True`)으로 막고, 전문가 안에 전문가를 넣는 중첩은 `check_no_nesting`으로 막는다.
-- `chatbot.py`에 `CALC_PROMPT`, `DOC_PROMPT`, `BOSS_PROMPT`, `CallBudget`, `check_no_nesting`, `make_safe_expert_tool`, `build_safe_team`, `ask_safe_boss`를 추가했다. **한도와 예산에 걸리는 경우는 진짜 Claude로 아직 시험하지 못했다.**
+- **LangSmith**를 켜면 Agent의 실행 과정(Claude 호출, 도구 호출, 시간, 토큰)이 웹 화면에 나무 구조로 기록된다. 환경변수 몇 개로 켜고, 우리 코드는 거의 바꾸지 않는다.
+- API 키는 **추적 전용(`lsv2_tr_`)**으로 만든다. 가입 화면이 자동으로 만든 `lsv2_pt_` 키는 권한이 크므로 삭제한다. 키는 `secrets.toml`에만 두고, 채팅과 스크린샷과 Git에 올리지 않는다.
+- 우리가 직접 센 장부(`UsageCounter`)와 LangSmith 숫자는 같았다. 팀 구조는 같은 질문도 실행마다 호출 횟수가 달라질 수 있다(교환 질문 5번 → 7번).
+- 추적을 켜면 **질문, 답, 도구가 찾은 문서 글이 외부 서버에 저장**된다. 연습 데이터만 보내고, 실제 개인정보가 있으면 `LANGSMITH_HIDE_INPUTS`, `LANGSMITH_HIDE_OUTPUTS`, `LANGSMITH_HIDE_METADATA`로 숨긴다. 이름과 이름표에는 개인정보를 넣지 않는다.
+- 숨기면 오류 단서와 호출별 토큰 수도 같이 사라진다. 개인 플랜은 한 달 5,000 트레이스 무료이고, 카드를 등록하지 않는다.
+- `chatbot.py`에 `enable_tracing`, `enable_hiding`을 추가하고 `build_tool_agent`가 `name`을 받게 했다. 가짜 Claude로는 동작을 확인했고, **배포한 Streamlit 앱에는 추적을 켜지 않았다.**
 
 ### 참고 자료
 
-- [LangChain Sub-Agent 문서 (팀장이 전문가를 도구로 부르는 구조, 맥락 분리)](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents)
-- [LangChain Agents 문서 (정의, `create_agent`, 재귀 한도)](https://docs.langchain.com/oss/python/langchain/agents)
-- [LangChain 내장 미들웨어 문서 (`ModelCallLimitMiddleware`, `ToolCallLimitMiddleware`)](https://docs.langchain.com/oss/python/langchain/middleware/built-in)
+- [LangSmith를 LangChain으로 추적하기 (환경변수, 선택적 추적, `wait_for_all_tracers`)](https://docs.langchain.com/langsmith/trace-with-langchain)
+- [LangSmith 관측 빠른 시작 (agent, 환경, 지역 엔드포인트)](https://docs.langchain.com/langsmith/observability-quickstart)
+- [LangSmith 계정과 API 키 만들기 (개인 토큰, 추적 키, 서비스 키)](https://docs.langchain.com/langsmith/create-account-api-key)
+- [LangSmith 입력·출력 숨기기와 마스킹 (`LANGSMITH_HIDE_INPUTS`, `LANGSMITH_HIDE_OUTPUTS`, `LANGSMITH_HIDE_METADATA`)](https://docs.langchain.com/langsmith/mask-inputs-outputs)
+- [LangSmith 청구와 무료 트레이스 한도](https://docs.langchain.com/langsmith/billing)

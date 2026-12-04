@@ -1004,7 +1004,7 @@ def catch_tool_errors(request, handler):
 
 
 def build_tool_agent(llm, tool_list=None, system_prompt=AGENT_SYSTEM_PROMPT,
-                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS):
+                     max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS, name=None):
     # create_agent로 Agent를 만듭니다. 모델 호출 횟수와 도구 실행 횟수에 한도를 걸고, 도구 오류는 안내문으로 바꿉니다.
     if tool_list is None:
         tool_list = tools
@@ -1013,7 +1013,7 @@ def build_tool_agent(llm, tool_list=None, system_prompt=AGENT_SYSTEM_PROMPT,
         ToolCallLimitMiddleware(run_limit=max_total_calls, exit_behavior="end"),
         catch_tool_errors,
     ]
-    return create_agent(model=llm, tools=tool_list, system_prompt=system_prompt, middleware=middleware)
+    return create_agent(model=llm, tools=tool_list, system_prompt=system_prompt, middleware=middleware, name=name)
 
 
 def ask_tool_agent(agent, question, max_rounds=MAX_AGENT_ROUNDS, max_total_calls=MAX_AGENT_TOOL_CALLS,
@@ -1125,3 +1125,17 @@ def ask_safe_boss(boss, question, budget=None):
     except BudgetExceeded:
         return f"Claude 호출 예산({budget.max_calls}번)을 넘겨서 멈췄어요.", []
     return answer, [(s["name"], s["result"]) for s in steps]
+
+def enable_tracing(secrets, agent_id="shop-assistan"):
+    # LangSmith 추적을 켭니다. Claude를 처음 부르기 전에 한 번만 호출합니다.
+    os.environ["LANGSMITH_TRACING"] = "true"
+    os.environ["LANGSMITH_API_KEY"] = secrets["LANGSMITH_API_KEY"]
+    os.environ["LANGSMITH_ENDPOINT"] = "https://api.smith.langchain.com"
+    os.environ["LANGSMITH_AGENT_ID"] = agent_id
+    os.environ["LANGSMITH_AGENT_ENVIRONMENT"] = "local"
+
+def enable_hiding():
+    # 추적 기록에서 입력(질문), 출력(답), 메모(metadata)를 서버로 보내지 않게 합니다. enable_tracing 다음에 호출합니다.
+    os.environ["LANGSMITH_HIDE_INPUTS"] = "true"
+    os.environ["LANGSMITH_HIDE_OUTPUTS"] = "true"
+    os.environ["LANGSMITH_HIDE_METADATA"] = "true"
