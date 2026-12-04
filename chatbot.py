@@ -22,6 +22,7 @@ from langchain_core.tools import tool
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware, wrap_tool_call
 from langgraph.errors import GraphRecursionError
+from langchain_core.callbacks import BaseCallbackHandler
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 import json
@@ -1058,3 +1059,69 @@ def ask_tool_agent(agent, question, max_rounds=MAX_AGENT_ROUNDS, max_total_calls
         if answer == "":
             answer = "답을 만들지 못했어요."
     return answer, steps, in_tokens, out_tokens
+
+CALC_PROMPT = "당신은 계산 전문가입니다. 계산, 시각, 글자 수는 도구로 확인하고, 결과를 마지막 말에 한두 문장으로 담으세요."
+DOC_PROMPT = (
+    "당신은 쇼핑몰 문서 전문가입니다. 규정은 search_documents 도구로 확인하고, "
+    "찾은 내용과 출처를 마지막 말에 담으세요. 문서에 없으면 없다고 말하세요."
+)
+BOSS_PROMPT = (
+    "당신은 쇼핑몰 안내 팀장입니다. 직접 계산하거나 문서를 찾지 말고, "
+    "계산, 시각, 글자 수는 ask_calc_expert에, 쇼핑몰 규정은 ask_doc_expert에 맡기세요. "
+    "전문가의 보고를 바탕으로 사용자에게 답하세요. 전문가가 필요 없는 질문은 바로 답하세요."
+)
+
+class BudgetExceeded(Exception):
+    pass
+
+class CallBudget(BaseCallbackHandler):
+    # 팀 전체가 Claude를 부를 수 있는 횟수의 예산. 모든 모델에 같은 장부를 붙입니다.
+    raise_error = True  # 예산을 넘으면 오류를 삼키지 않고 위로 올려 보냅니다
+
+    def __init__(self, max_calls):
+        self.max_calls = max_calls
+        self.calls = 0
+
+    def on_chat_model_start(self, serialized, messages, **kwargs):
+        self.calls = self.calls + 1
+        if self.calls > self.max_calls:
+            raise BudgetExceeded(f"Claude 호출 예산 {self.max_calls}번을 넘었어요.")
+
+def check_no_nesting(tool_list):
+    # 전문가에게 다른 전문가(ask_로 시작하는 도구)를 주면 전문가 안에서 또 전문가가 일하게 되므로 막습니다.
+    for t in tool_list:
+        if t.name.startswith("ask_"):
+            raise ValueError(f"전문가에게 다른 전문가를 도구로 줄 수 없어요: {t.name}")
+
+def make_safe_expert_tool(name, description, expert, log):
+    # 전문가를 도구로 포장합니다. 전문가는 한도와 오류 처리가 있는 ask_tool_agent로 실행합니다.
+    @tool(name, description=description)
+    def ask_expert(task: str) -> str:
+        answer, steps, in_tokens, out_tokens = ask_tool_agent(expert, task)
+        used = [f"{s['name']}({s['args']})" for s in steps]
+        log.append({"expert": name, "task": task, "used": used})
+        return answer
+
+    return ask_expert
+
+def build_safe_team(boss_llm, calc_llm, doc_llm, search_tool, log):
+    # 팀장과 전문가 모두 build_tool_agent(호출 한도 + 도구 오류 처리)로 만듭니다.
+    calc_tools = list(tools)
+    doc_tools = [search_tool]
+    check_no_nesting(calc_tools)
+    check_no_nesting(doc_tools)
+    calc_expert = build_tool_agent(calc_llm, tool_list=calc_tools, system_prompt=CALC_PROMPT)
+    doc_expert = build_tool_agent(doc_llm, tool_list=doc_tools, system_prompt=DOC_PROMPT)
+    boss_tools = [
+        make_safe_expert_tool("ask_calc_expert", "계산, 지금 시각, 글자 수 세기를 계산 전문가에게 맡깁니다.", calc_expert, log),
+        make_safe_expert_tool("ask_doc_expert", "쇼핑몰 규정(배송, 환불, 교환, 회원 등급)을 문서 전문가에게 물어봅니다.", doc_expert, log),
+    ]
+    return build_tool_agent(boss_llm, tool_list=boss_tools, system_prompt=BOSS_PROMPT)
+
+def ask_safe_boss(boss, question, budget=None):
+    # 돌려주는 값: (팀장의 최종 답, 팀장이 받은 보고 목록 [(전문가 이름, 보고 글)])
+    try:
+        answer, steps, in_tokens, out_tokens = ask_tool_agent(boss, question)
+    except BudgetExceeded:
+        return f"Claude 호출 예산({budget.max_calls}번)을 넘겨서 멈췄어요.", []
+    return answer, [(s["name"], s["result"]) for s in steps]
